@@ -30,7 +30,7 @@ def make_runner(tmp: str, platforms: list[str]):
 
 
 class MultiPlatformTests(unittest.TestCase):
-    def test_partial_publish_sends_success_only_and_records_other_platform_failure(self):
+    def test_partial_publish_sends_no_success_alert_and_records_other_platform_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             queue, runner, seen = make_runner(tmp, ["instagram", "youtube"])
             cache = Path(tmp) / "cache.json"
@@ -52,13 +52,7 @@ class MultiPlatformTests(unittest.TestCase):
                  mock.patch.object(runner_module, "send_email_alert") as email, \
                  mock.patch.object(runner, "_sourcer_seen_ids_path", return_value=seen):
                 runner.process_one_ready_item()
-            self.assertEqual(1, email.call_count)
-            success_text = email.call_args.kwargs["body"]
-            self.assertIn("Apify requests: 1,000", success_text)
-            self.assertIn("Apify cache count: 1", success_text)
-            self.assertIn("$4.2600 CAD", success_text)
-            self.assertIn("Gemini AI calls (run): 1", success_text)
-            self.assertIn("$0.001472 CAD", success_text)
+            email.assert_not_called()
             rows = posts_for_day(queue, date(2026, 10, 15), "UTC")
             self.assertEqual(["published", "failed"], [row["status"] for row in rows])
 
@@ -87,7 +81,7 @@ class MultiPlatformTests(unittest.TestCase):
             yt.assert_called_once()
             self.assertTrue((queue / "Archive" / "0001_x").exists())
             self.assertIn("123", json.loads(seen.read_text())["seen_ids"])
-            self.assertIn("youtube.com/shorts/yt1", email.call_args.kwargs["body"])
+            email.assert_not_called()
 
     def test_instagram_only_slot_skips_youtube(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,7 +96,7 @@ class MultiPlatformTests(unittest.TestCase):
             self.assertIsNone(error)
             ig.assert_called_once()
             yt.assert_called_once()
-            self.assertEqual(2, email.call_count)
+            self.assertEqual(0, email.call_count)
 
     def test_youtube_failure_does_not_block_instagram(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -110,8 +104,7 @@ class MultiPlatformTests(unittest.TestCase):
             queue, seen, ig, _, email, error = self.run_once(tmp, ["instagram", "youtube"], yt=yt)
             self.assertIsNone(error)
             ig.assert_called_once()
-            self.assertEqual(1, email.call_count)
-            self.assertEqual("Instagram", email.call_args.kwargs["platform"])
+            email.assert_not_called()
             self.assertTrue((queue / "Archive" / "0001_x").exists())
             self.assertIn("123", json.loads(seen.read_text())["seen_ids"])
 
@@ -121,7 +114,7 @@ class MultiPlatformTests(unittest.TestCase):
             queue, _, _, yt, email, error = self.run_once(tmp, ["instagram", "youtube"], ig=ig)
             self.assertIsNone(error)
             yt.assert_called_once()
-            self.assertEqual(1, email.call_count)
+            self.assertEqual(0, email.call_count)
             self.assertTrue((queue / "Archive" / "0001_x").exists())
 
     def test_all_platforms_failing_quarantines_once(self):

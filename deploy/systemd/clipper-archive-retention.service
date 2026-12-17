@@ -1,0 +1,8 @@
+[Unit]
+Description=Remove expired published Clipper archive media
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/Clipper
+ExecStart=/home/ubuntu/venv/bin/python /home/ubuntu/Clipper/cleanup_archive_media.py --timezone America/New_York --retention-days 5 --queue-dir /home/ubuntu/queue/CarootClips --queue-dir /home/ubuntu/queue/VrlClipMoments --apply

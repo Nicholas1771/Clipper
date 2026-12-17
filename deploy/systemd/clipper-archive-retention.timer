@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Clipper archive media retention daily
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+RandomizedDelaySec=15m
+
+[Install]
+WantedBy=timers.target

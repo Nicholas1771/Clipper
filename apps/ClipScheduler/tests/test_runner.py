@@ -104,6 +104,20 @@ class SlotGenerationTests(unittest.TestCase):
     def test_zero_posts(self) -> None:
         self.assertEqual([], make_runner(self.queue, instagram_posts_per_day=0)._generate_daily_slots(at(6)))
 
+    def test_fractional_youtube_quota_is_a_daily_probability(self) -> None:
+        runner = make_runner(
+            self.queue,
+            youtube_posts_per_day=0.8,
+            youtube_selection_mode="instagram_top",
+        )
+        runner._rng.random = mock.Mock(side_effect=[0.79, 0.8])
+        self.assertEqual(1, runner._youtube_posts_today())
+        self.assertEqual(0, runner._youtube_posts_today())
+
+    def test_fractional_youtube_quota_requires_top_clip_mode(self) -> None:
+        with self.assertRaisesRegex(ValueError, "instagram_top"):
+            make_runner(self.queue, youtube_posts_per_day=0.8)
+
     def test_dst_days_keep_gap_and_window(self) -> None:
         for day, month in ((8, 3), (1, 11)):
             for seed in range(50):

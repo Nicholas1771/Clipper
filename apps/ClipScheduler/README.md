@@ -29,15 +29,15 @@ ClipSourcer watches for that marker before it sources a clip.
 - `--now` still marks the queue ready immediately.
 - `--stop-after` is a fresh-cycle test run: it archives existing queue items before firing, preventing old clips from falsely satisfying the requested stage. Normal production restarts use the saved plan to retry the interrupted slot and archive its unfinished queue items first.
 
-## YouTube from yesterday's Instagram posts
+## YouTube from recent Instagram posts
 
-The migrated accounts use `YOUTUBE_SELECTION_MODE=instagram_top` with a YouTube quota of 1 in each creator entry. Daily plan creation prepares a separate YouTube shortlist from yesterday's successful Instagram posts, ranking within each creator by Instagram Insights views and selecting up to that creator's quota. Selected creators are randomly mixed into the account's morning slots. No creator borrows another's unused quota or reserves.
+The migrated accounts use `YOUTUBE_SELECTION_MODE=instagram_top` with a YouTube quota of `0.8` for each enabled creator. A fractional quota is a daily probability: each creator gets one YouTube slot on 80% of days and a completed empty plan otherwise. When YouTube has missed one or more days, the next shortlist includes successful Instagram posts from every day after the last successful YouTube upload through yesterday. Ranking is by Instagram Insights views within each creator. Selected creators are randomly mixed into the account's morning slots. No creator borrows another's unused quota or reserves.
 
 - YouTube uses `YOUTUBE_SCHEDULE_START_HOUR=10` and `YOUTUBE_SCHEDULE_END_HOUR=12`, with randomized spacing and the quota capped by eligible clips and window capacity. Unused peak-hour settings have been removed.
 - Instagram keeps its existing window, randomized quota, sourcing, AI, and editing flow. YouTube is no longer randomly assigned to an Instagram slot in this mode.
 - Selected archived videos are uploaded directly to YouTube; the replay path never publishes to Instagram or sources a new TikTok clip.
 - In this mode ClipAI writes YouTube title/description for every clip (one extra Gemini call each), since any Instagram post may be replayed. For older clips, run `python apps\ClipAI\main.py --carootclips --backfill-youtube YYYY-MM-DD` (archived, successfully published clips since that date lacking metadata; existing files are kept). Creator snapshots select the correct identity during backfill. Clips without metadata fall back to Instagram text and log a warning.
-- No successful Instagram posts yesterday means no YouTube uploads today. No earlier-day or random fallback is used.
+- If no earlier successful YouTube upload exists, the shortlist starts with yesterday. Otherwise it starts the day after the most recent successful upload; no random fallback is used.
 - Missing Insights permissions or unavailable view counts are logged and retried every five minutes while the YouTube window remains open; Instagram scheduling continues. The token needs the applicable Insights permissions (`instagram_manage_insights` for Facebook Login).
 - Daily selection and upload progress persist independently in `youtube_plan.json` and `youtube_history.json`. Restarts preserve these files. Starting after noon does not trigger a late YouTube upload.
 - Existing saved Instagram slots are retained on rollout; the new morning slots start with the next newly generated daily plan. `YOUTUBE_SELECTION_MODE=shared` retains the previous shared-slot behavior.

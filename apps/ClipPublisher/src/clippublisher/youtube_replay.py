@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import random
@@ -17,7 +18,7 @@ import requests
 from clippublisher.config import AppConfig
 from clippublisher.models import QueueItem
 from clippublisher.queue import _read_manifest, _ready_manifest_path, build_queue_item
-from clippublisher.runner import original_title, posted_alert_details, send_posted_alert
+from clippublisher.runner import original_title
 from clippublisher.token_manager import read_access_token, resolve_publish_access_token
 from clippublisher.youtube_client import (
     YouTubePolicyError,
@@ -51,11 +52,11 @@ FAILED = "failed"
 
 
 class TransientInsightsError(RuntimeError):
-    """Views are unknown for now; prepare must be retried instead of guessing."""
+    """Views could not be fetched for this candidate during the current planning pass."""
 
 
 class UnavailableInsightsError(RuntimeError):
-    """Meta definitively has no views for this media; the clip is excluded from ranking."""
+    """Meta definitively has no views for this media; the candidate cannot be ranked."""
 
 
 @dataclass(frozen=True)
@@ -115,7 +116,7 @@ def youtube_video_id(result: Any) -> str:
 
 
 class YouTubeReplay:
-    """Replays yesterday's best-viewed Instagram clips to YouTube in today's slots."""
+    """Replays recent Instagram clips to YouTube, preferring newer days and higher views."""
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
@@ -248,8 +249,10 @@ class YouTubeReplay:
             logger.exception("YouTube rejection alert could not be sent for %s.", item.clip_id)
 
     def _collect(
-        self, yesterday: date, history: list[dict[str, Any]], *, notify_rejections: bool = False,
+        self, source_dates: set[date], history: list[dict[str, Any]],
     ) -> tuple[list[tuple[Candidate, QueueItem]], list[dict[str, Any]]]:
+        if isinstance(source_dates, date):
+            source_dates = {source_dates}
         excluded: list[dict[str, Any]] = []
         on_youtube = {str(entry.get("clip_id")) for entry in history if entry.get("clip_id")}
         found: list[tuple[Candidate, QueueItem | None, dict[str, Any]]] = []
@@ -269,7 +272,7 @@ class YouTubeReplay:
                 continue
             per_platform = state.get("published_at") if isinstance(state.get("published_at"), dict) else {}
             published_at = self._parse_timestamp(per_platform.get("instagram") or state.get("updated_at"), run_dir)
-            if published_at is None or published_at.date() != yesterday:
+            if published_at is None or published_at.date() not in source_dates:
                 continue
             found.append((Candidate(clip_id, media_id, run_dir, published_at), item, state))
 
@@ -282,21 +285,6 @@ class YouTubeReplay:
             elif item is None:
                 reason = "missing_local_media"
                 logger.error("YouTube replay: %s (%s) has no local source manifest/editor video; excluded.", candidate.clip_id, candidate.run_dir)
-            else:
-                try:
-                    screen_youtube_content(self.config, item)
-                except YouTubePolicyError as error:
-                    reason = f"youtube_ai_policy: {error}"
-                    logger.warning(
-                        "YouTube replay: %s (%s) excluded by AI policy review; next-ranked clip will be considered. %s",
-                        candidate.clip_id,
-                        candidate.run_dir.name,
-                        error,
-                    )
-                    if notify_rejections:
-                        self._alert_policy_rejection(
-                            item, error, "Excluded from selection; next-highest-view eligible clip will be considered.",
-                        )
             if reason:
                 excluded.append(self._excluded(candidate, reason))
             else:
@@ -304,8 +292,9 @@ class YouTubeReplay:
                     logger.warning("YouTube replay: %s has no stored YouTube metadata; its title would fall back to the Instagram text. Run ClipAI --backfill-youtube.", candidate.clip_id)
                 ready.append((candidate, item))
         logger.info(
-            "YouTube replay: found %s successful Instagram post(s) from %s in %s; %s eligible for an Insights views request.",
-            len(found), yesterday, self.config.queue_dir, len(ready),
+            "YouTube replay: found %s successful Instagram post(s) from %s through %s in %s; %s eligible for an Insights views request.",
+            len(found), min(source_dates) if source_dates else "no days", max(source_dates) if source_dates else "no days",
+            self.config.queue_dir, len(ready),
         )
         return ready, excluded
 
@@ -366,7 +355,6 @@ class YouTubeReplay:
         local_now = now.astimezone(self.tz)
         today = local_now.date()
         yesterday = today - timedelta(days=1)
-
         existing = self._load_plan()
         if self._is_valid_plan(existing, today):
             if not self._matches_account(existing):
@@ -410,62 +398,137 @@ class YouTubeReplay:
     ) -> dict[str, Any] | None:
         today = local_now.date()
         yesterday = today - timedelta(days=1)
-        ordered_slots = sorted(set(slots))[:max(0, self.config.youtube_posts_per_day)]
-        try:
-            ready, excluded = self._collect(yesterday, history, notify_rejections=notify_rejections)
-        except YouTubeScreeningError as error:
-            logger.error("YouTube replay AI screening unavailable; plan not finalized, will retry. %s", error)
-            return None
+        max_slots = math.ceil(max(0.0, self.config.youtube_posts_per_day))
+        ordered_slots = sorted(set(slots))[:max_slots]
+        source_dates = self._source_dates(history, yesterday)
+        if not ordered_slots:
+            candidates, excluded = [], []
+        else:
+            candidates, excluded = self._collect(source_dates, history)
         ranked: list[dict[str, Any]] = []
-        if ready and ordered_slots:
+        if candidates and ordered_slots:
             try:
                 access_token = token_fn()
             except Exception as error:
                 logger.error("YouTube replay prepare: could not resolve the Instagram access token (%s); will retry.", error)
                 return None
-            best: dict[str, dict[str, Any]] = {}
-            for candidate, _ in ready:
-                try:
-                    views = self.fetch_views(candidate.media_id, access_token)
-                except TransientInsightsError as error:
-                    logger.error("YouTube replay prepare: views unknown for %s (%s); plan not finalized, will retry. %s", candidate.clip_id, candidate.media_id, error)
+            candidates_by_date: dict[date, list[tuple[Candidate, QueueItem]]] = {}
+            for candidate, item in candidates:
+                candidates_by_date.setdefault(candidate.published_at.date(), []).append((candidate, item))
+
+            priority_rank = 0
+            screening_unavailable = False
+            for source_date in sorted(candidates_by_date, reverse=True):
+                best: dict[str, tuple[dict[str, Any], QueueItem]] = {}
+                transient_views_error: TransientInsightsError | None = None
+                for candidate, item in candidates_by_date[source_date]:
+                    try:
+                        views = self.fetch_views(candidate.media_id, access_token)
+                    except TransientInsightsError as error:
+                        transient_views_error = error
+                        reason = f"views_unavailable: {error}"
+                        logger.warning(
+                            "YouTube replay: views unavailable for %s (%s); checking the remaining candidates for %s. %s",
+                            candidate.clip_id, candidate.media_id, source_date, error,
+                        )
+                        excluded.append(self._excluded(candidate, reason))
+                        continue
+                    except UnavailableInsightsError as error:
+                        reason = f"views_unavailable: {error}"
+                        logger.warning(
+                            "YouTube replay: views unavailable for %s (%s); checking the remaining candidates. %s",
+                            candidate.clip_id, candidate.media_id, error,
+                        )
+                        excluded.append(self._excluded(candidate, reason))
+                        continue
+                    logger.info("Instagram views: clip_id=%s media_id=%s views=%s", candidate.clip_id, candidate.media_id, views)
+                    row = {
+                        "clip_id": candidate.clip_id,
+                        "media_id": candidate.media_id,
+                        "run_dir": self._relative(candidate.run_dir),
+                        "views": views,
+                        "instagram_published_at": candidate.published_at.isoformat(),
+                    }
+                    if self.config.creators:
+                        creator = read_creator(candidate.run_dir)
+                        row["creator"] = creator.get("name") or self.config.creators[0].name
+                        row["creator_name"] = creator.get("display_name") or self.config.creators[0].display_name
+                    current = best.get(candidate.clip_id)
+                    if current is None or self._rank_key(row) < self._rank_key(current[0]):
+                        best[candidate.clip_id] = (row, item)
+
+                if transient_views_error is not None:
+                    logger.error(
+                        "YouTube replay: cannot rank all candidates from %s; plan not finalized and will retry. %s",
+                        source_date, transient_views_error,
+                    )
                     return None
-                except UnavailableInsightsError as error:
-                    logger.error("YouTube replay: views unavailable for %s (%s); plan not finalized. %s", candidate.clip_id, candidate.media_id, error)
-                    return None
-                logger.info("Instagram views: clip_id=%s media_id=%s views=%s", candidate.clip_id, candidate.media_id, views)
-                row = {
-                    "clip_id": candidate.clip_id,
-                    "media_id": candidate.media_id,
-                    "run_dir": self._relative(candidate.run_dir),
-                    "views": views,
-                    "instagram_published_at": candidate.published_at.isoformat(),
-                }
+
+                day_ranked = sorted(best.values(), key=lambda candidate: self._rank_key(candidate[0]))
+                for row, item in day_ranked:
+                    priority_rank += 1
+                    row["rank"] = priority_rank
+                    try:
+                        screen_youtube_content(self.config, item)
+                    except YouTubePolicyError as error:
+                        excluded.append({
+                            "clip_id": row["clip_id"],
+                            "media_id": row["media_id"],
+                            "run_dir": row["run_dir"],
+                            "reason": f"youtube_ai_policy: {error}",
+                        })
+                        logger.warning(
+                            "YouTube replay: %s (%s) excluded by AI policy review; checking the next-ranked clip. %s",
+                            row["clip_id"], item.run_dir.name, error,
+                        )
+                        if notify_rejections:
+                            self._alert_policy_rejection(
+                                item, error, "Excluded from selection; the next-ranked eligible clip will be considered.",
+                            )
+                    except YouTubeScreeningError as error:
+                        screening_unavailable = True
+                        excluded.append({
+                            "clip_id": row["clip_id"],
+                            "media_id": row["media_id"],
+                            "run_dir": row["run_dir"],
+                            "reason": f"youtube_screening_unavailable: {error}",
+                        })
+                        logger.error(
+                            "YouTube replay: screening unavailable for %s; checking the next-ranked clip. %s",
+                            row["clip_id"], error,
+                        )
+                    else:
+                        ranked.append(row)
                 if self.config.creators:
-                    creator = read_creator(candidate.run_dir)
-                    row["creator"] = creator.get("name") or self.config.creators[0].name
-                    row["creator_name"] = creator.get("display_name") or self.config.creators[0].display_name
-                current = best.get(candidate.clip_id)
-                if current is None or self._rank_key(row) < self._rank_key(current):
-                    best[candidate.clip_id] = row
-            ranked = sorted(best.values(), key=self._rank_key)
+                    available_quota = sum(
+                        min(
+                            sum(row.get("creator") == creator.name for row in ranked),
+                            math.ceil(max(0.0, creator.youtube_posts_per_day)),
+                        )
+                        for creator in self.config.creators
+                    )
+                else:
+                    available_quota = len(ranked)
+                if available_quota >= len(ordered_slots):
+                    break
+            if screening_unavailable and not ranked:
+                logger.error("YouTube replay: no candidate could be approved; plan not finalized and will retry.")
+                return None
 
         selected = ranked[:len(ordered_slots)]
         if self.config.creators:
             selected = []
             for creator in self.config.creators:
                 selected.extend(
-                    [row for row in ranked if row["creator"] == creator.name][:creator.youtube_posts_per_day]
+                    [row for row in ranked if row["creator"] == creator.name][:math.ceil(creator.youtube_posts_per_day)]
                 )
             random.SystemRandom().shuffle(selected)
             selected = selected[:len(ordered_slots)]
         selected_ids = {row["clip_id"] for row in selected}
         reserves = [row for row in ranked if row["clip_id"] not in selected_ids]
-        ranks = {row["clip_id"]: index + 1 for index, row in enumerate(ranked)}
         entries = [
             {
                 **row,
-                "rank": ranks[row["clip_id"]],
                 "slot": slot.astimezone(self.tz).isoformat(),
                 "scheduled_for": slot.astimezone(self.tz).isoformat(),
                 "status": PLANNED,
@@ -478,6 +541,8 @@ class YouTubeReplay:
             "profile": self.config.replay_profile,
             "instagram_user_id": self.config.instagram_user_id,
             "source_date": yesterday.isoformat(),
+            "source_date_start": min(source_dates).isoformat() if source_dates else None,
+            "source_date_end": max(source_dates).isoformat() if source_dates else None,
             "status": "complete",
             "prepared_at": local_now.isoformat(),
             "graph_api_version": self.insights_api_version,
@@ -485,7 +550,7 @@ class YouTubeReplay:
             "entries": entries,
             "unscheduled": [row["clip_id"] for row in reserves],
             "reserves": [
-                {**row, "rank": ranks[row["clip_id"]]}
+                dict(row)
                 for index, row in enumerate(reserves)
             ],
             "excluded": excluded,
@@ -495,6 +560,24 @@ class YouTubeReplay:
     @staticmethod
     def _rank_key(row: dict[str, Any]) -> tuple:
         return (-int(row["views"]), str(row["instagram_published_at"]), str(row["clip_id"]), str(row["media_id"]))
+
+    @staticmethod
+    def _source_dates(history: list[dict[str, Any]], yesterday: date) -> set[date]:
+        published_dates = []
+        for entry in history:
+            if entry.get("status") != PUBLISHED or not entry.get("date"):
+                continue
+            try:
+                published_dates.append(date.fromisoformat(str(entry["date"])))
+            except ValueError:
+                logger.warning("Ignoring invalid YouTube history date %r.", entry.get("date"))
+        start = max(published_dates) + timedelta(days=1) if published_dates else yesterday
+        dates = set()
+        current = start
+        while current <= yesterday:
+            dates.add(current)
+            current += timedelta(days=1)
+        return dates
 
     def process_due(self, now: datetime) -> bool:
         """Upload at most one due planned clip to YouTube. True only when an upload succeeded."""
@@ -574,8 +657,33 @@ class YouTubeReplay:
             try:
                 approval = screen_youtube_content(self.config, item)
             except YouTubeScreeningError as error:
-                logger.error("YouTube replay AI screening unavailable; slot remains pending. %s", error)
-                return False
+                reason = f"youtube_screening_unavailable: {error}"
+                plan.setdefault("excluded", []).append({
+                    "clip_id": entry["clip_id"],
+                    "media_id": entry.get("media_id"),
+                    "run_dir": entry["run_dir"],
+                    "reason": reason,
+                })
+                logger.error("YouTube replay screening unavailable for %s; checking its next-ranked reserve. %s", entry["clip_id"], error)
+                unavailable = {record.get("clip_id") for record in history}
+                unavailable.update(row["clip_id"] for row in plan["entries"])
+                reserves = plan.get("reserves", [])
+                replacement = next(
+                    (
+                        reserves.pop(index)
+                        for index, candidate in enumerate(reserves)
+                        if candidate["clip_id"] not in unavailable
+                        and candidate.get("creator") == entry.get("creator")
+                    ),
+                    None,
+                )
+                if replacement is None:
+                    self._save_plan(plan)
+                    return False
+                entry.update(replacement)
+                plan["unscheduled"] = [row["clip_id"] for row in reserves]
+                self._save_plan(plan)
+                continue
             except YouTubePolicyError as error:
                 reason = f"youtube_ai_policy: {error}"
                 plan.setdefault("excluded", []).append({
@@ -606,7 +714,7 @@ class YouTubeReplay:
                 self._save_plan(plan)
                 self._alert_policy_rejection(
                     item, error,
-                    f"Trying next-highest-view reserve: {replacement['clip_id']} ({replacement['views']} Instagram views).",
+                    f"Trying next-ranked reserve: {replacement['clip_id']} ({replacement['views']} Instagram views).",
                 )
                 continue
             break
@@ -670,16 +778,4 @@ class YouTubeReplay:
         entry["youtube"] = result
         self._save_plan(plan)
         logger.info("YouTube replay uploaded %s (rank %s, %s IG views): %s", entry["clip_id"], entry.get("rank"), entry.get("views"), result.get("url") or result.get("id"))
-        try:
-            send_posted_alert(
-                clip_id=item.clip_id,
-                author_handle=item.author_handle,
-                platform=YOUTUBE,
-                publish_result=result,
-                details=posted_alert_details(self.config, item, replay=True)
-                + f"\nReplay of yesterday's Instagram rank #{entry.get('rank')} ({entry.get('views')} views)\n",
-                subject=f"Success [YT replay #{entry.get('rank')}] - {item.clip_id}",
-            )
-        except Exception:
-            logger.exception("YouTube replay success alert could not be sent for %s.", entry["clip_id"])
         return True

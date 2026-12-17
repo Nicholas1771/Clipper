@@ -11,7 +11,7 @@ from urllib.parse import urljoin
 import requests
 
 from clippublisher.config import AppConfig
-from clippublisher.media_storage import is_r2_enabled, upload_media_and_get_url, upload_video_and_get_url
+from clippublisher.media_storage import is_remote_storage_enabled, upload_media_and_get_url, upload_video_and_get_url
 from clippublisher.models import QueueItem
 from clippublisher.public_url import ensure_media_base_url
 
@@ -59,7 +59,7 @@ def build_caption(config: AppConfig, item: QueueItem) -> str:
 
 
 def build_public_video_url(config: AppConfig, item: QueueItem) -> str:
-    if is_r2_enabled(config):
+    if is_remote_storage_enabled(config):
         return upload_video_and_get_url(config, item)
     if not config.media_base_url:
         raise ValueError(
@@ -89,7 +89,7 @@ def build_public_cover_url(config: AppConfig, item: QueueItem) -> str:
         raise ValueError("Instagram reel cover exceeds the 8 MB limit.")
     cover.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(config.instagram_cover_image, cover)
-    if is_r2_enabled(config):
+    if is_remote_storage_enabled(config):
         return upload_media_and_get_url(config, item, cover, content_type="image/jpeg")
     if not config.media_base_url:
         raise ValueError("MEDIA_BASE_URL is required to serve the Instagram reel cover.")

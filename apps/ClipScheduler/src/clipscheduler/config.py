@@ -18,7 +18,7 @@ class AppConfig:
     instagram_posts_per_day: int
     min_gap_minutes: int
     timezone_name: str
-    youtube_posts_per_day: int = 0
+    youtube_posts_per_day: float = 0
     youtube_selection_mode: str = "shared"
     youtube_start_hour: int = 10
     youtube_end_hour: int = 12
@@ -32,6 +32,8 @@ class AppConfig:
                 raise ValueError
         except ValueError as error:
             raise ValueError("DAILY_REPORT_TIME must be HH:MM in 24-hour time (00:00-23:59).") from error
+        if self.youtube_selection_mode != "instagram_top" and not self.youtube_posts_per_day.is_integer():
+            raise ValueError("Fractional YouTube quotas require YOUTUBE_SELECTION_MODE=instagram_top.")
 
     @classmethod
     def from_repo_root(cls, repo_root: Path) -> "AppConfig":
@@ -53,7 +55,7 @@ class AppConfig:
             instagram_posts_per_day=int(os.getenv("INSTAGRAM_POSTS_PER_DAY", "0")),
             min_gap_minutes=int(os.getenv("MIN_GAP_MINUTES", "75")),
             timezone_name=os.getenv("TIMEZONE_NAME", "America/New_York").strip(),
-            youtube_posts_per_day=int(os.getenv("YOUTUBE_POSTS_PER_DAY", "").strip() or "0"),
+            youtube_posts_per_day=float(os.getenv("YOUTUBE_POSTS_PER_DAY", "").strip() or "0"),
             youtube_selection_mode=youtube_mode,
             youtube_start_hour=int(os.getenv("YOUTUBE_SCHEDULE_START_HOUR", "10")),
             youtube_end_hour=int(os.getenv("YOUTUBE_SCHEDULE_END_HOUR", "12")),

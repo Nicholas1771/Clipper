@@ -93,7 +93,12 @@ def _load_profile_env(repo_root: Path) -> None:
     for key, value in defaults.items():
         os.environ.setdefault(key, value)
     os.environ["INSTAGRAM_POSTS_PER_DAY"] = str(sum(c.instagram_posts_per_day for c in creators))
-    os.environ["YOUTUBE_POSTS_PER_DAY"] = str(sum(c.youtube_posts_per_day for c in creators))
+    youtube_posts_per_day = sum(c.youtube_posts_per_day for c in creators)
+    os.environ["YOUTUBE_POSTS_PER_DAY"] = (
+        str(int(youtube_posts_per_day))
+        if youtube_posts_per_day.is_integer()
+        else str(youtube_posts_per_day)
+    )
     # The first creator supplies defaults for standalone tools and pre-migration queue items.
     for key in ("STREAMER_NAME", "STREAMER_HASHTAG", "OVERLAY_IMAGE_PATH"):
         os.environ.setdefault(key, creators[0].settings[key])

@@ -67,28 +67,28 @@ The app then claims the item in place by setting its `queue_state.json` phase to
 
 This gives a simple safety check so the Publisher does not pick up a half-written queue item.
 
-Before any YouTube upload, Gemini reviews the outgoing title, captions, summary and available `ai/transcript.txt` in context for likely YouTube Community Guidelines violations. There are no keyword blocklists. The review distinguishes policy concerns from ordinary profanity, gameplay, jokes and reporting; monetization suitability alone is not a reason to reject. Only an explicit AI `allow` decision permits upload. `block` or `review` excludes a replay candidate so the next-highest-view eligible clip is selected, with the AI reason recorded in the plan's exclusions. AI outages, missing credentials and invalid responses block publishing rather than being treated as policy decisions; preparation retries without finalizing an unchecked plan. Instagram is unaffected.
+Before any YouTube upload, Gemini reviews the outgoing title, captions, summary and available `ai/transcript.txt` in context for likely YouTube Community Guidelines violations. There are no keyword blocklists. The review distinguishes policy concerns from ordinary profanity, gameplay, jokes and reporting; monetization suitability alone is not a reason to reject. Only an explicit AI `allow` decision permits upload. `block` or `review` excludes a replay candidate so the next-ranked eligible clip is checked, with the AI reason recorded in the plan's exclusions. An invalid or unavailable screening response also skips that candidate and continues through the ranked list; if no candidate can be approved, preparation retries without finalizing a plan. Instagram is unaffected.
 
 Screening uses the existing `GOOGLE_API_KEY`, `GEMINI_MODEL` (default `gemini-2.5-flash-lite`) and `TIMEOUT_SECONDS` (default `180`) settings, which must also be available to ClipPublisher. This lightweight text-only AI review cannot assess video imagery, establish copyright permission or guarantee full Terms of Service compliance.
 
 The screening prompt lives in `data/prompts/youtube_policy_screening.txt`, alongside the other AI prompts. `AI_PROMPTS_DIR` overrides that directory (relative paths resolve from the repository root). Missing or empty prompts block screening; there is no hardcoded fallback. Changing the prompt invalidates an approval obtained with the previous text.
 
-Replay plans retain ranked reserve candidates. If a selected clip is rejected by AI at publish time, its slot is filled from the next-highest-view reserve, without consuming an upload attempt for the rejected clip. If AI screening is unavailable, the slot stays pending. Older plans without reserves still block rejected clips but cannot backfill that slot.
+Replay plans retain ranked reserve candidates. If a selected clip is rejected by AI or screening is unavailable at publish time, its slot is filled from the next-ranked reserve, without consuming an upload attempt for the skipped clip. If screening is unavailable and no reserve remains, the slot stays pending. Older plans without reserves cannot backfill a rejected clip.
 
 AI policy rejections send a YouTube-tagged `Rejected` email using the existing `ALERT_EMAIL_*` settings, including the clip ID, a short AI reason and whether another candidate will be considered or reserves are exhausted. This applies during replay preparation and before upload; read-only simulations do not send rejection alerts. Email delivery failures are logged and do not stop replacement selection.
 
-## YouTube replay of yesterday's best Instagram clips
+## YouTube replay of recent Instagram clips
 
-`clippublisher.youtube_replay.YouTubeReplay(config)` replays yesterday's most-viewed Instagram clips to YouTube. ClipScheduler drives it (loading the Publisher `AppConfig` lazily):
+`clippublisher.youtube_replay.YouTubeReplay(config)` replays Instagram clips to YouTube, preferring newer publish dates and higher view counts. ClipScheduler drives it (loading the Publisher `AppConfig` lazily):
 
-- `prepare(now, slots) -> bool`: call when the day's schedule is first generated. "Yesterday" is the previous calendar day in `TIMEZONE_NAME`. It scans `Archive/` (and `processing/`) for successful Instagram `publisher/publish_state.json` records (legacy single-IG `result` or nested `result.instagram`; timestamp `published_at.instagram`, falling back to `updated_at`), requires archived local media, skips clips already on YouTube, reads Meta media insights `metric=views`, and ranks by views (ties: earlier IG publish, then clip id). Returns `True` when a complete snapshot is saved (empty, without API calls, when there are no eligible posts); returns `False` when any eligible clip's views are unknown. A completed snapshot for the same day is never re-ranked.
-- `process_due(now) -> bool`: uploads at most one due planned clip with `publish_to_youtube` (never Instagram), using the archived video and the same YouTube metadata. The entry is persisted as `attempted` (plan and `youtube_history.json`) before uploading; failures are logged, alerted and never retried. Success is written to history before the success notification. Sourcer `seen_ids` are not touched.
+- `prepare(now, slots) -> bool`: call when the day's schedule is first generated. The first replay considers yesterday's Instagram posts; after a YouTube upload, a later replay considers Instagram posts from every day since that successful upload through yesterday. It scans `Archive/` (and `processing/`) for successful Instagram `publisher/publish_state.json` records (legacy single-IG `result` or nested `result.instagram`; timestamp `published_at.instagram`, falling back to `updated_at`), requires archived local media, and skips clips already on YouTube. It fetches views for every candidate on the newest date first, then screens that date in descending views order (ties: earlier IG publish, then clip id). Once that date fills the available quota, older dates are not needed; otherwise it continues backward one date at a time until the slots are filled or the last successful YouTube upload is reached. A clear policy rejection or an unusable screening response skips that candidate and does not stop the remaining checks. A transient views error is reported only after attempting the other candidates from that date, and returns `False` so ranking can be retried; definitively unavailable views exclude only that candidate. A completed snapshot for the same day is never re-ranked.
+- `process_due(now) -> bool`: uploads at most one due planned clip with `publish_to_youtube` (never Instagram), using the archived video and the same YouTube metadata. The entry is persisted as `attempted` (plan and `youtube_history.json`) before uploading; failures are logged, alerted and never retried. Success is written to history without sending a success notification. Sourcer `seen_ids` are not touched.
 
 Both files are written atomically in `QUEUE_DIR`. Publish states now also record `published_at` per platform.
 
-Preparation completes only when every eligible clip has a known views count. Missing metrics and unavailable insights now return `False` for retry, even if other clips have known counts; they are not excluded to produce an incomplete ranking. All-missing insights do not create an empty completed plan. An actual reported count of zero is valid.
+Preparation finalizes only after fully ranking each date it needs to inspect. A transient views error causes a retry after all candidates on that date have been attempted; a definitively unavailable metric excludes that candidate while the rest are checked. If screening errors leave no approved candidate, preparation retries rather than saving an empty plan. An actual reported count of zero is valid.
 
-Replay honors each creator's YouTube quota in the account's `CREATORS=name:ig_daily:yt_daily,...` mapping. `YOUTUBE_POSTS_PER_DAY` is now derived internally, not configured separately. Ranking is per creator; selected clips are shuffled into one account schedule, and reserve replacements must match the scheduled creator. A creator with too few eligible clips does not donate quota to another. `YOUTUBE_SELECTION_MODE` defaults to `shared`; `YOUTUBE_SCHEDULE_START_HOUR`/`YOUTUBE_SCHEDULE_END_HOUR` default to `10`/`12`. At the end hour pending entries fail with `missed_window`, without uploading or adding upload history. Plans persist account selector `profile` and `instagram_user_id`; mismatched plans block reuse. Keep each account's queue separate.
+Replay honors each creator's YouTube quota in the account's `CREATORS=name:ig_daily:yt_daily,...` mapping. Fractional quotas in `instagram_top` mode are daily expected counts: `0.8` creates one YouTube slot on 80% of days and a completed empty plan on the other days. `YOUTUBE_POSTS_PER_DAY` is now derived internally, not configured separately. Ranking is per creator; selected clips are shuffled into one account schedule, and reserve replacements must match the scheduled creator. A creator with too few eligible clips does not donate quota to another. `YOUTUBE_SELECTION_MODE` defaults to `shared`; `YOUTUBE_SCHEDULE_START_HOUR`/`YOUTUBE_SCHEDULE_END_HOUR` default to `10`/`12`. At the end hour pending entries fail with `missed_window`, without uploading or adding upload history. Plans persist account selector `profile` and `instagram_user_id`; mismatched plans block reuse. Keep each account's queue separate.
 
 `INSTAGRAM_INSIGHTS_API_VERSION` pins the dedicated insights endpoint (default `v24.0`; accepts `v23.0` or newer). It does not change the existing Instagram publishing API version. Token and permission failures block preparation for retry after credentials/permissions are repaired; there is no random or zero-view fallback.
 
@@ -112,9 +112,11 @@ Relevant settings:
 - `TOKEN_STATE_FILE` — where the refreshed token is persisted (default `..\..\data\publisher_token_state.json`)
 - `AUTO_REFRESH_TOKEN` — set `true` to auto-inspect and refresh token before expiry
 - `REFRESH_BUFFER_DAYS` — refresh threshold in days before expiry (default `10`)
-- `MEDIA_BASE_URL` — optional if you have Cloudflared installed; otherwise it must be set manually to a public HTTPS base URL that serves the queue folders, such as `https://example.com/queue`
-- `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `R2_PUBLIC_BASE_URL` — preferred cloud deploy path; if set, Publisher uploads the final MP4 to Cloudflare R2 and uses that public URL for Meta
+- `S3_BUCKET_NAME`, `S3_REGION` — preferred AWS cloud path; Publisher uploads final media to S3 using the instance profile's credentials and passes its public HTTPS URL to Meta. `S3_PUBLIC_BASE_URL` is optional; the default is the regional S3 virtual-host endpoint.
+- `S3_KEY_PREFIX` — optional account-specific key prefix inside the bucket (default `processing`)
+- `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `R2_PUBLIC_BASE_URL` — alternative cloud deploy path; if set, Publisher uploads the final MP4 to Cloudflare R2 and uses that public URL for Meta
 - `R2_KEY_PREFIX` — optional key prefix inside the bucket (default `processing`)
+- `MEDIA_BASE_URL` — optional if you have a stable public HTTPS host. If neither S3 nor R2 nor this URL is configured, an ephemeral Cloudflare Quick Tunnel is used; avoid it in production.
 - `TIMEZONE_NAME` — your IANA timezone, such as `America/New_York`
 - `ALERT_EMAIL_*` — optional SMTP settings for publish-success and failure alert emails
 
@@ -168,16 +170,16 @@ saved token first, then `INSTAGRAM_ACCESS_TOKEN`. Refreshing does not grant new 
 authorize them through Meta first and supply that newly authorized token. Verify required scopes
 and read-only Insights access separately. See `PRODUCTION_DEPLOYMENT.md` for server rotation.
 
-### Recommended cloud media hosting (Lightsail + R2)
+### Recommended cloud media hosting (AWS S3)
 
 For a 24/7 cloud deployment, the preferred setup is:
 
 1. Run all five apps on one Linux VM.
 2. Keep the queue on local disk.
-3. Configure Cloudflare R2 for final edited MP4 uploads.
-4. Set `R2_*` variables and leave `MEDIA_BASE_URL` blank.
+3. Configure a public-read S3 bucket prefix for final edited media, and grant the VM's instance profile `s3:PutObject` only on that prefix.
+4. Set `S3_BUCKET_NAME`, `S3_REGION` and a unique `S3_KEY_PREFIX`; leave `MEDIA_BASE_URL` blank.
 
-When R2 is configured, ClipPublisher uploads the edited MP4 before publishing and gives Meta the R2 public URL. This avoids temporary tunnels and keeps the local/shared queue design intact.
+When S3 is configured, ClipPublisher uploads the edited MP4 before publishing and gives Meta its HTTPS URL. Keep public reads limited to the media objects, and configure a short lifecycle expiry to limit storage costs. This avoids temporary tunnels and keeps the local/shared queue design intact. S3 charges may apply for storage or data transfer beyond AWS's free allowances.
 
 ### Automatic public URL (recommended for a local PC)
 

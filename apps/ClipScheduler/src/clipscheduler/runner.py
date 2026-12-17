@@ -25,7 +25,7 @@ from common.creators import Creator
 logger = logging.getLogger(__name__)
 
 ACTIVE_PHASES = {"scheduled", "source_consumed", "ai_processed", "edited", "publishing"}
-FINISHED_PHASES = {"published", "source_failed", "publish_failed"}
+FINISHED_PHASES = {"published", "source_failed", "source_skipped", "publish_failed"}
 STALE_CYCLE_HOURS = 3
 MIN_GAP_FLOOR_SECONDS = 60
 STAGES = ("scheduler", "sourcer", "ai", "editor", "publisher")
@@ -102,7 +102,7 @@ class ClipSchedulerRunner:
         )
         return max(0, round(posts_per_day * max(0.0, min(1.0, remaining_fraction))))
 
-    def _creator_quotas(self, creator: Creator) -> tuple[int, int]:
+    def _creator_quotas(self, creator: Creator) -> tuple[int, float]:
         ig, yt = creator.instagram_posts_per_day, creator.youtube_posts_per_day
         if self.config.youtube_selection_mode == "instagram_top":
             return ig, 0
@@ -112,9 +112,12 @@ class ClipSchedulerRunner:
         tickets: list[tuple[str, str, list[str]]] = []
         for creator in self.config.creators:
             ig, yt = self._creator_quotas(creator)
-            count = max(ig, yt)
+            yt_count = int(yt)
+            if yt_count != yt:
+                raise ValueError("Fractional YouTube quotas require YOUTUBE_SELECTION_MODE=instagram_top.")
+            count = max(ig, yt_count)
             ig_indices = set(self._rng.sample(range(count), ig))
-            yt_indices = set(self._rng.sample(range(count), yt))
+            yt_indices = set(self._rng.sample(range(count), yt_count))
             for index in range(count):
                 platforms = ([INSTAGRAM] if index in ig_indices else []) + ([YOUTUBE] if index in yt_indices else [])
                 tickets.append((creator.name, creator.display_name, platforms))
@@ -170,7 +173,7 @@ class ClipSchedulerRunner:
             slots.append(datetime.fromtimestamp(base_ts + compressed + index * gap, tz=self._tz))
         return slots
 
-    def _platform_quotas(self) -> dict[str, int]:
+    def _platform_quotas(self) -> dict[str, float]:
         quotas = {
             INSTAGRAM: max(0, self.config.instagram_posts_per_day),
             YOUTUBE: max(0, self.config.youtube_posts_per_day),
@@ -245,27 +248,35 @@ class ClipSchedulerRunner:
     def _generate_youtube_slots(self, now: datetime) -> list[datetime]:
         if self.config.youtube_selection_mode != "instagram_top":
             return []
-        quota = max(0, self.config.youtube_posts_per_day)
-        if not quota:
+        target_count = self._youtube_posts_today()
+        if not target_count:
             return []
         window_config = replace(
             self.config,
             schedule_start_hour=self.config.youtube_start_hour,
             schedule_end_hour=self.config.youtube_end_hour,
-            instagram_posts_per_day=quota,
+            instagram_posts_per_day=target_count,
             youtube_posts_per_day=0,
             youtube_selection_mode="shared",
             creators=(),
         )
         window_runner = ClipSchedulerRunner(window_config, rng=self._rng)
-        slots = window_runner._generate_daily_slots(now, exact_count=quota)
+        slots = window_runner._generate_daily_slots(now, exact_count=target_count)
         start, _ = window_runner._schedule_window(now.date())
-        if self.config.creators and now <= start and len(slots) < quota:
+        if self.config.creators and now <= start and len(slots) < target_count:
             raise ValueError(
-                f"{quota} daily YouTube creator slots do not fit the YouTube window with "
+                f"{target_count} daily YouTube creator slots do not fit the YouTube window with "
                 f"MIN_GAP_MINUTES={self.config.min_gap_minutes}; widen the window or reduce the minimum gap."
             )
         return slots
+
+    def _youtube_posts_today(self) -> int:
+        quota = max(0.0, self.config.youtube_posts_per_day)
+        target_count = math.floor(quota)
+        remainder = quota - target_count
+        if remainder and self._rng.random() < remainder:
+            target_count += 1
+        return target_count
 
     def _prepare_youtube_selection(self, now: datetime, slots: list[datetime]) -> bool:
         publisher_root = Path(__file__).resolve().parents[3] / "ClipPublisher"
@@ -305,7 +316,7 @@ class ClipSchedulerRunner:
             self.config.youtube_selection_mode != "instagram_top"
             or os.getenv("CLIPPER_TEST_MODE")
             or self._plan is None
-            or not self._plan.youtube_slots
+            or self.config.youtube_posts_per_day <= 0
             or now.hour >= self.config.youtube_end_hour
             or (self._youtube_retry_at is not None and now < self._youtube_retry_at)
         ):
@@ -347,7 +358,7 @@ class ClipSchedulerRunner:
                 youtube_slots.append(parsed)
         creators = saved.get("creators", [])
         creator_names = saved.get("creator_names", [])
-        if self.config.creators and not creators:
+        if self.config.creators and slots and not creators:
             if len(self.config.creators) != 1:
                 raise ValueError("Saved account plan has no creator assignments; finish the existing plan before adding creators.")
             creators = [self.config.creators[0].name] * len(slots)

@@ -415,15 +415,6 @@ class QueuePublisherRunner:
         )
         if results:
             self._record_seen_id(claimed.clip_id)
-            for platform, result in results.items():
-                send_posted_alert(
-                    clip_id=claimed.clip_id,
-                    author_handle=claimed.author_handle,
-                    platform=platform,
-                    publish_result=result,
-                    details=posted_alert_details(self.config, claimed),
-                    subject=alert_subject(self.config, claimed.clip_id, "Success"),
-                )
         self._archive_completed_item(claimed.run_dir)
 
     def process_one_ready_item(self, *, bypass_schedule: bool = False) -> bool:

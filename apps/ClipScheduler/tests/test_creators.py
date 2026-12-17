@@ -58,6 +58,30 @@ class CreatorScheduleTests(unittest.TestCase):
             self.assertEqual(state["creator"], plan.creators[0])
             self.assertEqual(state["creator_name"], plan.creator_names[0])
 
+    def test_empty_saved_plan_resumes_for_multiple_creators(self):
+        with TemporaryDirectory() as tmp:
+            queue = Path(tmp)
+            now = datetime(2026, 10, 19, 23, 30, tzinfo=ZoneInfo("UTC"))
+            runner = ClipSchedulerRunner(self.config(queue))
+            with patch.object(runner, "_ensure_youtube_selection"), patch.object(runner, "_send_plan_alert"):
+                plan = runner.ensure_plan(now)
+                resumed = ClipSchedulerRunner(self.config(queue)).ensure_plan(now)
+            self.assertEqual(plan.slots, [])
+            self.assertEqual(resumed.slots, [])
+            self.assertEqual(resumed.creators, [])
+
+    def test_nonempty_saved_plan_requires_creator_assignments(self):
+        with TemporaryDirectory() as tmp:
+            queue = Path(tmp)
+            now = datetime(2026, 10, 19, tzinfo=ZoneInfo("UTC"))
+            (queue / "scheduler_plan.json").write_text(json.dumps({
+                "date": now.date().isoformat(),
+                "slots": ["2026-10-19T10:00:00+00:00"],
+                "creators": [],
+            }))
+            with self.assertRaisesRegex(ValueError, "no creator assignments"):
+                ClipSchedulerRunner(self.config(queue))._load_saved_plan(now.date())
+
     def test_full_day_quotas_cannot_be_silently_reduced_by_minimum_gap(self):
         with TemporaryDirectory() as tmp:
             config = replace(self.config(Path(tmp)), min_gap_minutes=180)

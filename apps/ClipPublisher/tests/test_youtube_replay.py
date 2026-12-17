@@ -105,7 +105,6 @@ class ReplayTestCase(unittest.TestCase):
             mock.patch.object(replay_module, "publish_to_youtube", self.upload),
             mock.patch.object(replay_module, "screen_youtube_content", self.screen),
             mock.patch.object(replay_module, "youtube_is_configured", lambda config: True),
-            mock.patch.object(replay_module, "send_posted_alert", self.posted),
             mock.patch.object(replay_module, "send_failure_alert", self.failed),
             mock.patch.object(instagram_client, "publish_to_instagram", self.ig),
             mock.patch.object(runner_module, "publish_to_instagram", self.ig),
@@ -198,16 +197,17 @@ class PrepareTests(ReplayTestCase):
         self.assertIn("youtube_ai_policy", plan["excluded"][0]["reason"])
         self.assertIn("credential phishing", plan["excluded"][0]["reason"])
         fetched = {call.args[0].split("/")[-2] for call in self.get.call_args_list}
-        self.assertNotIn("m-risky", fetched)
+        self.assertEqual({"m-risky", "m-next", "m-third"}, fetched)
         self.failed.assert_called_once()
         alert = self.failed.call_args.kwargs
         self.assertEqual("YouTube", alert["platform"])
         self.assertEqual("Rejected - risky", alert["subject"])
         self.assertIn("credential phishing", str(alert["error"]))
-        self.assertIn("next-highest-view", alert["details"])
+        self.assertIn("next-ranked", alert["details"])
 
     def test_simulation_does_not_send_policy_rejection_emails(self):
         archive(self.queue, "a", clip_id="a", media_id="ma")
+        self.views = {"ma": 10}
         self.screen.side_effect = replay_module.YouTubePolicyError("AI found a policy concern.")
         with mock.patch.object(replay_module, "read_access_token", return_value="ig-token"):
             plan = self.replay.simulate(NOW, slots(9))
@@ -217,7 +217,7 @@ class PrepareTests(ReplayTestCase):
     def test_policy_alert_failure_does_not_prevent_next_candidate_selection(self):
         archive(self.queue, "a", clip_id="a", media_id="ma")
         archive(self.queue, "b", clip_id="b", media_id="mb")
-        self.views = {"mb": 20}
+        self.views = {"ma": 10, "mb": 20}
         def screen(config, item):
             if item.clip_id == "a":
                 raise replay_module.YouTubePolicyError("AI found a policy concern.")
@@ -228,19 +228,86 @@ class PrepareTests(ReplayTestCase):
             self.assertTrue(self.replay.prepare(NOW, slots(9)))
         self.assertEqual("b", self.plan()["entries"][0]["clip_id"])
 
-    def test_ai_outage_does_not_finalize_plan_or_mark_clips_as_violations(self):
+    def test_ai_outage_skips_candidate_and_checks_next_ranked_clip(self):
         archive(self.queue, "a", clip_id="a", media_id="ma")
-        self.views = {"ma": 100}
+        archive(self.queue, "b", clip_id="b", media_id="mb")
+        self.views = {"ma": 100, "mb": 50}
+
+        def screen(config, item):
+            if item.clip_id == "a":
+                raise replay_module.YouTubeScreeningError("AI unavailable")
+
+        self.screen.side_effect = screen
+        with self.assertLogs(replay_module.logger, "ERROR"):
+            self.assertTrue(self.replay.prepare(NOW, slots(9)))
+        self.assertEqual(["b"], [entry["clip_id"] for entry in self.plan()["entries"]])
+        self.assertIn("youtube_screening_unavailable", self.plan()["excluded"][0]["reason"])
+        self.assertEqual([], self.history())
+        self.upload.assert_not_called()
+        self.failed.assert_not_called()
+
+    def test_all_screening_outages_leave_preparation_retryable(self):
+        archive(self.queue, "a", clip_id="a", media_id="ma")
+        self.views = {"ma": 10}
         self.screen.side_effect = replay_module.YouTubeScreeningError("AI unavailable")
         with self.assertLogs(replay_module.logger, "ERROR"):
             self.assertFalse(self.replay.prepare(NOW, slots(9)))
         self.assertFalse(self.replay.plan_path.exists())
-        self.assertEqual([], self.history())
-        self.upload.assert_not_called()
-        self.failed.assert_not_called()
-        self.screen.side_effect = None
+
+    def test_views_are_fetched_per_day_before_ranked_screening_and_older_day_is_fallback(self):
+        older = YESTERDAY_NOON - timedelta(days=1)
+        (self.queue / "youtube_history.json").write_text(json.dumps({
+            "version": 1,
+            "entries": [{"date": (YESTERDAY_NOON.date() - timedelta(days=2)).isoformat(), "status": "published"}],
+        }), encoding="utf-8")
+        archive(self.queue, "new_top", clip_id="new-top", media_id="m-new-top")
+        archive(self.queue, "new_next", clip_id="new-next", media_id="m-new-next")
+        archive(self.queue, "old_top", clip_id="old-top", media_id="m-old-top", when=older)
+        self.views = {"m-new-top": 100, "m-new-next": 50, "m-old-top": 1000}
+        events = []
+        original_get = self.get.side_effect
+
+        def tracked_get(url, params=None, timeout=None):
+            events.append(f"views:{url.split('/')[-2]}")
+            return original_get(url, params=params, timeout=timeout)
+
+        def screen(config, item):
+            events.append(f"screen:{item.clip_id}")
+            if item.clip_id == "new-top":
+                raise replay_module.YouTubeScreeningError("invalid decision")
+            if item.clip_id == "new-next":
+                raise replay_module.YouTubePolicyError("blocked")
+
+        self.get.side_effect = tracked_get
+        self.screen.side_effect = screen
         self.assertTrue(self.replay.prepare(NOW, slots(9)))
-        self.assertEqual(["a"], [entry["clip_id"] for entry in self.plan()["entries"]])
+        self.assertEqual(
+            [
+                "views:m-new-next",
+                "views:m-new-top",
+                "screen:new-top",
+                "screen:new-next",
+                "views:m-old-top",
+                "screen:old-top",
+            ],
+            events,
+        )
+        self.assertEqual(["old-top"], [entry["clip_id"] for entry in self.plan()["entries"]])
+        self.assertEqual(3, self.plan()["entries"][0]["rank"])
+
+    def test_older_dates_are_not_checked_when_newest_date_fills_the_slot(self):
+        older = YESTERDAY_NOON - timedelta(days=1)
+        (self.queue / "youtube_history.json").write_text(json.dumps({
+            "version": 1,
+            "entries": [{"date": (YESTERDAY_NOON.date() - timedelta(days=2)).isoformat(), "status": "published"}],
+        }), encoding="utf-8")
+        archive(self.queue, "new", clip_id="new", media_id="m-new")
+        archive(self.queue, "old", clip_id="old", media_id="m-old", when=older)
+        self.views = {"m-new": 20, "m-old": 1000}
+        self.assertTrue(self.replay.prepare(NOW, slots(9)))
+        self.assertEqual(["new"], [entry["clip_id"] for entry in self.plan()["entries"]])
+        self.assertEqual(["m-new"], [call.args[0].split("/")[-2] for call in self.get.call_args_list])
+        self.assertEqual(["new"], [call.args[1].clip_id for call in self.screen.call_args_list])
 
     def test_insights_version_is_configurable_and_publish_version_is_unchanged(self):
         config = make_config(self.queue)
@@ -345,7 +412,7 @@ class PrepareTests(ReplayTestCase):
             self.assertIsNone(self.replay.simulate(NOW, slots(9)))
         self.assertFalse(self.replay.plan_path.exists())
 
-    def test_missing_views_metric_blocks_partial_ranking_without_fallback(self):
+    def test_missing_transient_views_retries_after_checking_every_candidate_that_day(self):
         archive(self.queue, "a", clip_id="ok", media_id="m1")
         archive(self.queue, "b", clip_id="nometric", media_id="m2")
         archive(self.queue, "c", clip_id="unsupported", media_id="m3")
@@ -354,17 +421,18 @@ class PrepareTests(ReplayTestCase):
             "m2": FakeResponse(200, {"data": []}),
             "m3": FakeResponse(400, {"error": {"code": 100, "message": "metric not supported"}}),
         }
-        with self.assertLogs(replay_module.logger, "ERROR") as logs:
+        with self.assertLogs(replay_module.logger, "WARNING") as logs:
             self.assertFalse(self.replay.prepare(NOW, slots(9, 10, 11)))
         self.assertFalse(self.replay.plan_path.exists())
         self.assertTrue(any("nometric" in line for line in logs.output))
+        self.assertEqual({"m1", "m2", "m3"}, {call.args[0].split("/")[-2] for call in self.get.call_args_list})
+        self.screen.assert_not_called()
         self.views["m2"] = 10
-        with self.assertLogs(replay_module.logger, "ERROR"):
-            self.assertFalse(self.replay.prepare(NOW, slots(9, 10, 11)))
-        self.assertFalse(self.replay.plan_path.exists())
-        self.views["m3"] = 20
         self.assertTrue(self.replay.prepare(NOW, slots(9, 10, 11)))
-        self.assertEqual(["unsupported", "nometric", "ok"], [entry["clip_id"] for entry in self.plan()["entries"]])
+        self.assertEqual(["nometric", "ok"], [entry["clip_id"] for entry in self.plan()["entries"]])
+        self.assertIn("views_unavailable", next(
+            entry["reason"] for entry in self.plan()["excluded"] if entry["clip_id"] == "unsupported"
+        ))
 
     def test_all_missing_views_retries_instead_of_completing_empty_snapshot(self):
         archive(self.queue, "a", clip_id="a", media_id="ma")
@@ -494,6 +562,21 @@ class ProcessDueTests(ReplayTestCase):
         self.screen.side_effect = None
         self.assertTrue(self.replay.process_due(datetime(2026, 10, 14, 9, 2, tzinfo=NY)))
 
+    def test_publish_time_ai_outage_uses_next_ranked_reserve(self):
+        self.replay.config.youtube_posts_per_day = 1
+        self.prepared()
+
+        def screen(config, item):
+            if item.clip_id == "a":
+                raise replay_module.YouTubeScreeningError("AI unavailable")
+
+        self.screen.side_effect = screen
+        with self.assertLogs(replay_module.logger, "ERROR"):
+            self.assertTrue(self.replay.process_due(datetime(2026, 10, 14, 9, 1, tzinfo=NY)))
+        self.assertEqual("b", self.upload.call_args.args[1].clip_id)
+        self.assertEqual("b", self.plan()["entries"][0]["clip_id"])
+        self.assertIn("youtube_screening_unavailable", self.plan()["excluded"][0]["reason"])
+
     def test_publish_time_ai_rejection_without_reserves_does_not_upload(self):
         archive(self.queue, "run_a", clip_id="a", media_id="ma")
         self.views = {"ma": 30}
@@ -530,9 +613,9 @@ class ProcessDueTests(ReplayTestCase):
         self.assertEqual(self.queue / "Archive" / "run_a" / "editor" / "clip_edited.mp4", item.video_path)
         self.assertEqual("yt a", item.youtube_description)
         self.ig.assert_not_called()
-        self.assertEqual("youtube", self.posted.call_args.kwargs["platform"])
-        self.assertEqual("published", history_at_notify[0][0]["status"])
-        self.assertEqual("yt-a", history_at_notify[0][0]["youtube"]["id"])
+        self.posted.assert_not_called()
+        self.assertEqual([], history_at_notify)
+        self.assertEqual([], history_at_notify)
         plan = self.plan()
         self.assertEqual(["published", "pending", "pending"], [entry["status"] for entry in plan["entries"]])
         self.assertFalse(self.replay.process_due(datetime(2026, 10, 14, 9, 2, tzinfo=NY)))
@@ -619,7 +702,7 @@ class ProcessDueTests(ReplayTestCase):
         self.assertTrue(self.replay.prepare(NOW + timedelta(days=1), [datetime(2026, 10, 15, 9, 0, tzinfo=NY)]))
         plan = self.plan()
         self.assertEqual([], plan["entries"])
-        self.assertEqual("already_on_youtube", plan["excluded"][0]["reason"])
+        self.assertNotIn("already_on_youtube", [entry.get("reason") for entry in plan["excluded"]])
 
     def test_plan_from_another_day_is_ignored(self):
         self.prepared()
@@ -657,7 +740,7 @@ class ProcessDueTests(ReplayTestCase):
         self.upload.assert_called_once()
         self.replay.plan_path.unlink()
         self.assertTrue(self.replay.prepare(NOW, slots(9, 12, 15)))
-        self.assertEqual(1, len(self.plan()["entries"]))
+        self.assertEqual(0, len(self.plan()["entries"]))
         self.assertFalse(self.replay.process_due(slots(15)[0]))
         self.upload.assert_called_once()
 

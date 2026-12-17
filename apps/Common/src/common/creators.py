@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -17,7 +18,7 @@ active_creator_name: ContextVar[str] = ContextVar("active_creator_name", default
 class Creator:
     name: str
     instagram_posts_per_day: int
-    youtube_posts_per_day: int
+    youtube_posts_per_day: float
     settings: dict[str, str]
 
     @property
@@ -44,8 +45,11 @@ def configured_creators(repo_root: Path | None = None, values: dict[str, str] | 
         name, instagram, youtube = parts
         if any(creator.name == name for creator in result):
             raise ValueError(f"Duplicate creator in CREATORS: {name}")
-        if not instagram.isdecimal() or not youtube.isdecimal():
-            raise ValueError(f"Daily quotas for {name} must be non-negative integers.")
+        if not instagram.isdecimal() or not re.fullmatch(r"\d+(?:\.\d+)?", youtube):
+            raise ValueError(f"Instagram quota for {name} must be a non-negative integer and YouTube quota a non-negative number.")
+        youtube_quota = float(youtube)
+        if not math.isfinite(youtube_quota):
+            raise ValueError(f"Daily YouTube quota for {name} must be finite.")
         path = root / "creators" / f"{name}.env"
         if not path.is_file():
             raise FileNotFoundError(f"Creator '{name}' has no config file at {path}.")
@@ -77,7 +81,7 @@ def configured_creators(repo_root: Path | None = None, values: dict[str, str] | 
         for key in ("LOOKBACK_HOURS", "RESULTS_PER_PAGE", "MINIMUM_VIEW_COUNT"):
             if key in settings and (not settings[key].isdecimal() or (key != "MINIMUM_VIEW_COUNT" and int(settings[key]) == 0)):
                 raise ValueError(f"Creator '{name}': {key} must be a valid {'non-negative' if key == 'MINIMUM_VIEW_COUNT' else 'positive'} integer.")
-        result.append(Creator(name, int(instagram), int(youtube), settings))
+        result.append(Creator(name, int(instagram), youtube_quota, settings))
     return tuple(result)
 
 

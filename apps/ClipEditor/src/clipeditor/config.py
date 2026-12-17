@@ -21,6 +21,9 @@ class AppConfig:
     timezone_name: str
     source_contrast: float = 1.0
     source_sharpness: float = 0.0
+    source_zoom: float = 1.01
+    source_red_balance: float = 0.005
+    source_blue_balance: float = -0.005
     watermark_top_y: float = 0.5
     watermark_bottom_y: float = 0.5
     kick_overlay_top_y: float = 0.1

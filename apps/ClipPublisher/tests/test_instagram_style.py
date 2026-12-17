@@ -105,6 +105,50 @@ class InstagramStyleTests(unittest.TestCase):
             client.return_value.upload_fileobj.call_args.kwargs["ExtraArgs"],
         )
 
+    def test_video_s3_upload_uses_default_credentials_and_public_https_url(self):
+        self.item.video_path.write_bytes(b"video")
+        config = replace(
+            self.config, s3_bucket_name="clipper-media", s3_region="us-east-2",
+            s3_key_prefix="vrlclipmoments",
+        )
+        with mock.patch.object(media_storage.boto3, "client") as client:
+            url = media_storage.upload_video_and_get_url(config, self.item)
+        self.assertEqual(
+            "https://clipper-media.s3.us-east-2.amazonaws.com/vrlclipmoments/clip/video.mp4",
+            url,
+        )
+        client.assert_called_once_with("s3", region_name="us-east-2")
+        self.assertEqual(
+            ("clipper-media", "vrlclipmoments/clip/video.mp4"),
+            client.return_value.upload_fileobj.call_args.args[1:3],
+        )
+        self.assertEqual(
+            {"ContentType": "video/mp4"},
+            client.return_value.upload_fileobj.call_args.kwargs["ExtraArgs"],
+        )
+
+    def test_video_url_uses_s3_storage_when_configured(self):
+        self.item.video_path.write_bytes(b"video")
+        config = replace(
+            self.config, s3_bucket_name="clipper-media", s3_region="us-east-2",
+            s3_key_prefix="vrlclipmoments",
+        )
+        with mock.patch.object(media_storage.boto3, "client") as client:
+            url = instagram_client.build_public_video_url(config, self.item)
+        self.assertIn("s3.us-east-2.amazonaws.com/vrlclipmoments/clip/video.mp4", url)
+        client.assert_called_once_with("s3", region_name="us-east-2")
+
+    def test_s3_configuration_prevents_cloudflare_tunnel_creation(self):
+        settings = {"S3_BUCKET_NAME": "clipper-media", "S3_REGION": "us-east-2"}
+        with mock.patch.dict(os.environ, settings, clear=True), \
+             mock.patch("clippublisher.config.load_app_env", return_value=self.root), \
+             mock.patch("clippublisher.config.configured_creators", return_value=()), \
+             mock.patch("clippublisher.config.resolve_media_base_url", side_effect=AssertionError("tunnel must not start")):
+            config = AppConfig.from_repo_root(self.root)
+        self.assertEqual("clipper-media", config.s3_bucket_name)
+        self.assertEqual("us-east-2", config.s3_region)
+        self.assertEqual("", config.media_base_url)
+
     def test_invalid_cover_fails_before_meta_request(self):
         self.cover.write_bytes(b"not an image")
         config = replace(self.config, instagram_cover_image=self.cover)

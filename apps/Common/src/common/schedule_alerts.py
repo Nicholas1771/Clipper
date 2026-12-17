@@ -53,7 +53,7 @@ class ProfileConfig:
     account_name: str
     queue_dir: Path
     instagram_posts_per_day: int
-    youtube_posts_per_day: int
+    youtube_posts_per_day: float
     instagram_user_id: str
     instagram_access_token: str
     token_state_file: Path | None

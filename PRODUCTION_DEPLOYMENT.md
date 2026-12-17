@@ -11,6 +11,35 @@
 - If stopping services for deployment, record seen-history checksums after stopping and verify they are unchanged before starting services again. Legitimate successful publishes may update history after services resume.
 - A request to deploy or restart is **not** permission to edit seen IDs. If any operation requires changing them, stop and obtain explicit user authorization for that specific history change.
 
+## Archive media retention
+
+`cleanup_archive_media.py` prevents published videos from accumulating indefinitely.
+It only removes `.mp4` files from `source` and `editor` of successfully published
+archive runs at least 5 days old, and keeps manifests, publish records, failed or
+unfinished runs, queue state, and seen IDs. To protect YouTube replay, it skips
+any run referenced by the saved replay plan and retains clips newer than the most
+recent successful replay date. Missing or invalid replay history or plans stop
+cleanup for that account; accounts without replay history are not automatically
+cleaned. Increase the retention period if older media must remain locally.
+
+The script defaults to a dry run. Run it as the queue owner with explicit queue
+paths and timezone; add `--apply` only after reviewing the output:
+
+```bash
+python cleanup_archive_media.py --timezone America/New_York --retention-days 5 \
+  --queue-dir /home/ubuntu/queue/CarootClips --queue-dir /home/ubuntu/queue/VrlClipMoments
+```
+
+The checked-in `deploy/systemd/clipper-archive-retention.service` and `.timer`
+run this policy daily for the two named accounts. Install the script in the
+remote application directory and the units in `/etc/systemd/system`, then run
+`sudo systemctl daemon-reload` and
+`sudo systemctl enable --now clipper-archive-retention.timer`. Update the unit
+when configured accounts, queue paths, timezone, or retention needs change.
+Monitor the service exit status and available disk capacity: retention
+deliberately fails closed for uncertain replay state, and it does not replace
+capacity planning.
+
 ## Host and access
 
 - AWS region: `us-east-2`
@@ -93,7 +122,7 @@ additional configured creator files (currently `creators\blueface.env`) from the
 committed templates using **server-side** values. Merge each old profile and its local
 secrets into the account file; move only sourcing/branding/streamer settings to the creator.
 Keep `ACCOUNT_NAME` and all existing queue, state and token paths unchanged. Set
-`CREATORS=n3on:8:1` for CarootClips or `CREATORS=navaeh:5:1,blueface:3:0` for
+`CREATORS=n3on:8:0.8` for CarootClips or `CREATORS=navaeh:5:0.8,blueface:3:0` for
 VrlClipMoments, and set creator `REQUIRE_SOURCE_KICK_BRANDING=false` for N3on
 and `true` for Navaeh and Blueface. Deploy each creator's overlay asset as well.
 Set `KICK_PLACEMENT_MODEL=gemini-2.5-flash` for the single-call protected-region placement and
@@ -122,12 +151,49 @@ ssh @sshOptions "ubuntu@$productionHost" "sudo -n systemctl restart $serviceList
 ssh @sshOptions "ubuntu@$productionHost" "systemctl is-active $serviceList"
 ```
 
+### Stable AWS media hosting and pipeline retries
+
+The `clipper-vrlclipmoments` account uses a temporary Cloudflare Quick Tunnel when
+`MEDIA_BASE_URL` is blank. That URL is ephemeral and tunnel startup failure stops
+the Publisher and the account launcher. Prefer the provisioned AWS S3 bucket
+`clipper-vrlclipmoments-public-media-353633200000-us-east-2` in `us-east-2`.
+Its `vrlclipmoments/` prefix is public-read for Meta's media download, objects
+expire after three days, and the EC2 instance profile can upload only to that
+prefix. No AWS keys belong in the account env file. Public media URLs are
+intended for Instagram publishing; S3 storage/transfer beyond free allowances
+may incur charges.
+
+Set these non-secret values in the **server-side**
+`accounts\vrlclipmoments.env`:
+
+```dotenv
+S3_BUCKET_NAME=clipper-vrlclipmoments-public-media-353633200000-us-east-2
+S3_REGION=us-east-2
+S3_KEY_PREFIX=vrlclipmoments
+```
+
+The launcher now restarts the entire account pipeline after a failed worker
+using delays of 1, 2, 4, 8, 16, 32, 64, 128, then 240 minutes. If it still
+fails after the four-hour retry, it waits until midnight in the account's
+configured timezone and starts a fresh retry sequence. If midnight arrives
+during a backoff wait, it retries at midnight. Both account systemd drop-ins
+disable start-rate limiting and keep a one-minute systemd fallback for launcher
+crashes. Remove VrlClipMoments' old host-only `90-restart-hold.conf`, reload
+systemd, and restart the affected account after deploying `run_all_apps.py`;
+deploy the S3-capable Publisher files only for VrlClipMoments.
+
+Verify S3 connectivity and the application logs after restart. Never copy
+production queue/state/token files as part of this deployment.
+
 For a change affecting only one profile, restart only its service. Check recent logs if a service does not return `active`:
 
 ```powershell
 $unitList = $services -join ' -u '
 ssh @sshOptions "ubuntu@$productionHost" "sudo -n journalctl -u $unitList -n 100 --no-pager"
 ```
+
+The VrlClipMoments retry behavior and obsolete hold-override removal are covered
+in "Stable AWS media hosting and pipeline retries" below.
 
 ### Pausing an account
 

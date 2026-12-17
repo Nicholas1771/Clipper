@@ -185,11 +185,10 @@ class ClipEditorService:
         ai_fraction: Any = None,
         watermark_box: dict[str, Any] | None = None,
     ) -> str:
-        """Honor AI's position within the configured range without content-based vetoes.
+        """Use AI's position when it does not cover the account watermark.
 
-        Fallback only: the target spot (middle of the range when captions sit at
-        top and bottom, else the configured top/bottom spot) moved to the nearest place clear of the caption text
-        bands; otherwise the nearest place clear of the watermark only; otherwise the target spot.
+        Fallback moves the configured spot to the nearest place clear of captions
+        and watermark, then to the nearest place clear of the watermark alone.
         """
         low = min(self.config.kick_overlay_top_y, self.config.kick_overlay_bottom_y)
         high = max(self.config.kick_overlay_top_y, self.config.kick_overlay_bottom_y)
@@ -201,13 +200,12 @@ class ClipEditorService:
         ai_pick = None
         if isinstance(ai_fraction, (int, float)) and not isinstance(ai_fraction, bool):
             ai_pick = max(low, min(high, float(ai_fraction)))
-        if ai_pick is not None:
-            logger.info("Placing the Kick overlay at ClipAI's selected spot %.4f.", ai_pick)
-            return f"(H-h)*{ai_pick:.4f}"
 
         source_size = self._probe_video_size(source_video)
         overlay_size = self._probe_video_size(self.config.overlay_image_path)
         if source_size is None or overlay_size is None:
+            if ai_pick is not None and self.config.watermark_opacity > 0 and self.config.watermark_size > 0:
+                raise RuntimeError("Cannot verify Kick overlay placement against the account watermark.")
             return f"(H-h)*{ai_pick:.4f}" if ai_pick is not None else target_expr
         overlay_height = round(target_width * overlay_size[1] / overlay_size[0])
         scale = min(target_width / source_size[0], target_height / source_size[1])
@@ -239,10 +237,22 @@ class ClipEditorService:
             clear = [y for y in options if clear_of(y, rows)]
             return min(clear, key=lambda y: abs(y - goal * max_y)) / max_y if clear else None
 
+        if ai_pick is not None:
+            chosen = nearest(ai_pick, keep_out)
+            if chosen is None:
+                raise RuntimeError("No Kick overlay position in the configured range clears the account watermark.")
+            if abs(chosen - ai_pick) * max_y > 0.5:
+                logger.info("Moved ClipAI's Kick overlay from %.4f to %.4f to avoid the account watermark.", ai_pick, chosen)
+            else:
+                logger.info("Placing the Kick overlay at ClipAI's selected spot %.4f.", chosen)
+            return f"(H-h)*{chosen:.4f}"
+
         chosen = nearest(target, keep_out + text_rows)
         if chosen is None:
             chosen = nearest(target, keep_out)
         if chosen is None:
+            if keep_out:
+                raise RuntimeError("No Kick overlay position in the configured range clears the account watermark.")
             logger.info("No spot in range is clear of the watermark and captions; using the configured Kick position.")
             return target_expr
         if abs(chosen - target) * max_y > 0.5:
@@ -320,6 +330,14 @@ class ClipEditorService:
         target_width = 1080
         target_height = 1920
         source_enhance = self._source_enhance_filters()
+        zoom = self.config.source_zoom
+        source_crop = (
+            f"crop=trunc(iw/{zoom:.6f}/2)*2:trunc(ih/{zoom:.6f}/2)*2:(iw-ow)/2:(ih-oh)/2,"
+        )
+        source_color_balance = (
+            f",colorbalance=rs={self.config.source_red_balance:.4f}:"
+            f"gs=0:bs={self.config.source_blue_balance:.4f}"
+        )
         source_cover = ""
         watermark_anchor = None
         overlay_y = None
@@ -345,7 +363,7 @@ class ClipEditorService:
             )
             # The Kick strip goes on last so it is always the top layer.
             filter_complex = (
-                f"[0:v]{source_cover}scale={target_width}:{target_height}:force_original_aspect_ratio=decrease{source_enhance},pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[base];"
+                f"[0:v]{source_cover}{source_crop}scale={target_width}:{target_height}:force_original_aspect_ratio=decrease{source_enhance}{source_color_balance},pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[base];"
                 + self._watermark_filter("base", overlay_position, watermark_anchor, output_label="marked")
                 + f";[1:v]scale={target_width}:-1,setsar=1[logo];"
                 f"[marked][logo]overlay=x=(W-w)/2:y='{overlay_y}':format=auto[outv]"
@@ -360,7 +378,7 @@ class ClipEditorService:
             ]
         else:
             filter_complex = (
-                f"[0:v]{source_cover}scale={target_width}:{target_height}:force_original_aspect_ratio=decrease{source_enhance},pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[base];"
+                f"[0:v]{source_cover}{source_crop}scale={target_width}:{target_height}:force_original_aspect_ratio=decrease{source_enhance}{source_color_balance},pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[base];"
                 + self._watermark_filter("base", overlay_position, watermark_anchor)
             )
             input_images = []

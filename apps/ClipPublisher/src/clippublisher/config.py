@@ -35,9 +35,13 @@ class AppConfig:
     youtube_token_file: Path = Path("data/state/youtube_token.json")
     youtube_privacy_status: str = "public"
     youtube_category_id: str = "24"
+    s3_bucket_name: str = ""
+    s3_region: str = ""
+    s3_public_base_url: str = ""
+    s3_key_prefix: str = "processing"
     instagram_insights_api_version: str = "v24.0"
     youtube_selection_mode: str = "shared"
-    youtube_posts_per_day: int = 0
+    youtube_posts_per_day: float = 0
     youtube_start_hour: int = 10
     youtube_end_hour: int = 12
     replay_profile: str = "default"
@@ -67,10 +71,13 @@ class AppConfig:
         if not token_state_file.is_absolute():
             token_state_file = root_dir / token_state_file
         r2_public_base_url = os.getenv("R2_PUBLIC_BASE_URL", "").strip().rstrip("/")
+        s3_bucket_name = os.getenv("S3_BUCKET_NAME", "").strip()
+        s3_region = os.getenv("S3_REGION", "").strip()
+        s3_public_base_url = os.getenv("S3_PUBLIC_BASE_URL", "").strip().rstrip("/")
         media_base_url = os.getenv("MEDIA_BASE_URL", "").strip().rstrip("/")
         if r2_public_base_url:
             media_base_url = r2_public_base_url
-        elif resolve_media_url and not media_base_url:
+        elif resolve_media_url and not media_base_url and not (s3_bucket_name and s3_region):
             media_base_url = resolve_media_base_url(queue_dir)
 
         youtube_token_raw = os.getenv("YOUTUBE_TOKEN_FILE", "data/state/youtube_token.json").strip()
@@ -104,7 +111,7 @@ class AppConfig:
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip() or "gemini-2.5-flash-lite",
             timeout_seconds=int(os.getenv("TIMEOUT_SECONDS", "180")),
             youtube_selection_mode=os.getenv("YOUTUBE_SELECTION_MODE", "shared").strip().lower() or "shared",
-            youtube_posts_per_day=int(os.getenv("YOUTUBE_POSTS_PER_DAY", "").strip() or "0"),
+            youtube_posts_per_day=float(os.getenv("YOUTUBE_POSTS_PER_DAY", "").strip() or "0"),
             youtube_start_hour=int(os.getenv("YOUTUBE_SCHEDULE_START_HOUR", "10")),
             youtube_end_hour=int(os.getenv("YOUTUBE_SCHEDULE_END_HOUR", "12")),
             replay_profile=os.getenv("CLIPPER_PROFILE", "default").strip().lower() or "default",
@@ -114,6 +121,10 @@ class AppConfig:
             youtube_token_file=youtube_token_file,
             youtube_privacy_status=os.getenv("YOUTUBE_PRIVACY_STATUS", "public").strip().lower() or "public",
             youtube_category_id=os.getenv("YOUTUBE_CATEGORY_ID", "24").strip() or "24",
+            s3_bucket_name=s3_bucket_name,
+            s3_region=s3_region,
+            s3_public_base_url=s3_public_base_url,
+            s3_key_prefix=os.getenv("S3_KEY_PREFIX", "processing").strip().strip("/"),
             queue_dir=queue_dir,
             poll_interval_seconds=int(os.getenv("POLL_INTERVAL_SECONDS", "60")),
             ready_stability_seconds=int(os.getenv("READY_STABILITY_SECONDS", "5")),

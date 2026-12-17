@@ -126,7 +126,7 @@ class ClipEditorRenderTests(unittest.TestCase):
             both = service._kick_overlay_y(Path("v.mp4"), "bottom", [], caption_position="BOTH", ai_fraction=None, **kwargs)
             self.assertEqual("(H-h)*0.5000", both)
 
-    def test_fallback_avoids_watermark_but_ai_selection_is_not_vetoed(self) -> None:
+    def test_ai_selection_moves_clear_of_watermark(self) -> None:
         # Watermark text 38px tall at the middle of the frame (y 941-979), plus a 19px gap.
         service = self.make_service(kick_overlay_top_y=0.2, kick_overlay_bottom_y=0.8, watermark_top_y=0.5, watermark_bottom_y=0.5)
         sizes = {Path("v.mp4"): (1080, 1920), Path("overlay.png"): (1080, 108)}
@@ -143,14 +143,30 @@ class ClipEditorRenderTests(unittest.TestCase):
                 top, bottom = strip_rows(result)
                 self.assertTrue(bottom <= 922 or top >= 998, result)
                 self.assertTrue(0.2 <= float(result.split("*")[1]) <= 0.8)
-            self.assertEqual(
-                "(H-h)*0.5000",
-                service._kick_overlay_y(Path("v.mp4"), "bottom", [{"top": 0, "bottom": 1}], ai_fraction=0.5, **kwargs),
+            ai_position = service._kick_overlay_y(
+                Path("v.mp4"), "bottom", [{"top": 0, "bottom": 1}], ai_fraction=0.5, **kwargs,
             )
+            top, bottom = strip_rows(ai_position)
+            self.assertTrue(bottom <= 922 or top >= 998, ai_position)
             # Blurred source watermark at 0.70-0.74 of the frame: our watermark sits there instead.
             box = {"x": 0.3, "y": 0.7, "w": 0.3, "h": 0.04}
             top, bottom = strip_rows(service._kick_overlay_y(Path("v.mp4"), "bottom", [], watermark_box=box, **kwargs))
             self.assertTrue(bottom <= 0.7 * 1920 - 19.2 or top >= 0.74 * 1920 + 19.2)
+
+    def test_ai_position_fails_when_no_place_clears_watermark(self) -> None:
+        service = self.make_service(
+            kick_overlay_top_y=0.49,
+            kick_overlay_bottom_y=0.51,
+            watermark_top_y=0.5,
+            watermark_bottom_y=0.5,
+        )
+        sizes = {Path("v.mp4"): (1080, 1920), Path("overlay.png"): (1080, 108)}
+        with patch.object(service, "_probe_video_size", side_effect=lambda path: sizes[path]):
+            with self.assertRaisesRegex(RuntimeError, "clears the account watermark"):
+                service._kick_overlay_y(
+                    Path("v.mp4"), "bottom", [], ai_fraction=0.5,
+                    target_width=1080, target_height=1920,
+                )
 
     def test_kick_strip_is_drawn_after_the_watermark(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -165,6 +181,9 @@ class ClipEditorRenderTests(unittest.TestCase):
             command = run.call_args[0][0]
             graph = command[command.index("-filter_complex") + 1]
             self.assertLess(graph.index("drawtext"), graph.index("[marked][logo]overlay"))
+            self.assertLess(graph.index("crop="), graph.index("scale="))
+            self.assertIn("colorbalance=rs=0.0050:gs=0:bs=-0.0050", graph)
+            self.assertIn("pad=1080:1920", graph)
             self.assertTrue(graph.endswith("[outv]"))
 
     def test_render_edited_video_applies_trim(self) -> None:

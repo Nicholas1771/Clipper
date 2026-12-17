@@ -23,6 +23,8 @@ from common.reporting import record_post, record_stage_failure, sourcing_run
 from common.platforms import read_slot_platforms
 from common.creators import config_for_creator, creator_payload
 from clipsourcer.branding import has_source_kick_branding
+from common.alerts import send_email_alert
+from common.platforms import PLATFORM_LABELS
 
 
 logger = logging.getLogger(__name__)
@@ -327,6 +329,25 @@ class ClipSourcerService:
             updated_at=datetime.now(timezone.utc).isoformat(),
         )
 
+    def _mark_scheduler_source_skipped(
+        self,
+        scheduler_state_path: Path,
+        scheduler_state: dict[str, Any],
+        *,
+        attempts: int,
+        reason: str,
+    ) -> None:
+        self._update_scheduler_state(
+            scheduler_state_path,
+            scheduler_state,
+            date=datetime.now(self._tz).date().isoformat(),
+            phase="source_skipped",
+            next_stage="schedule_next",
+            source_attempts=attempts,
+            source_skip_reason=reason,
+            updated_at=datetime.now(timezone.utc).isoformat(),
+        )
+
     def _source_from_test_folder(self, scheduler_state_path: Path, scheduler_state: dict[str, Any]) -> SourcingCycleOutcome:
         """Copy <test queue>/source into a fresh run folder instead of sourcing a new clip."""
         test_source = self.config.output_dir / "source"
@@ -593,9 +614,10 @@ class ClipSourcerService:
                 "creator": self._creator.get("display_name", ""),
             }
             outcome = self._run_once(bypass_schedule=bypass_schedule)
-            if outcome.status in {"source_failed", "no_match", "error"}:
+            if outcome.status in {"source_failed", "source_skipped", "no_match", "error"}:
+                post_status = "skipped" if outcome.status in {"source_skipped", "no_match"} else "failed"
                 record_post(
-                    self.config.output_dir, scheduled_for, platforms, "failed", outcome.reason or "Sourcing failed",
+                    self.config.output_dir, scheduled_for, platforms, post_status, outcome.reason or "Sourcing failed",
                     creator=self._creator.get("display_name", ""),
                 )
             if outcome.status == "source_failed":
@@ -604,6 +626,23 @@ class ClipSourcerService:
                     "ClipSourcer",
                     RuntimeError(outcome.reason or "No eligible clip was sourced after the scheduled attempts."),
                     final=True,
+                )
+            elif outcome.status == "source_skipped":
+                labels = [PLATFORM_LABELS.get(platform, platform) for platform in platforms]
+                platform_text = ", ".join(labels)
+                send_email_alert(
+                    app_name="ClipSourcer",
+                    subject="Skip - ClipSourcer",
+                    body=(
+                        "Publish Skip\n"
+                        "Stage: ClipSourcer\n"
+                        f"Scheduled for: {scheduled_for}\n"
+                        f"Platforms: {platform_text or 'none'}\n"
+                        f"Creator: {self._creator.get('display_name', 'unknown')}\n\n"
+                        "Details\n"
+                        f"{outcome.reason or 'No valid clip was sourced.'}\n"
+                    ),
+                    platform=labels[0] if len(labels) == 1 else "",
                 )
             return outcome
 
@@ -626,11 +665,13 @@ class ClipSourcerService:
         attempts = self.config.source_attempts_per_slot if scheduler_ready and not bypass_schedule else 1
         last_outcome = SourcingCycleOutcome(status="no_match", reason="no sourcing attempt was executed")
         attempt_reasons: list[str] = []
+        had_exception = False
         for attempt_number in range(1, attempts + 1):
             logger.info("Sourcing attempt %s/%s for the current scheduler slot.", attempt_number, attempts)
             try:
                 outcome = self._attempt_sourcing(scheduler_state_path, scheduler_state if isinstance(scheduler_state, dict) else {})
             except Exception as error:
+                had_exception = True
                 logger.warning("Sourcing attempt %s/%s failed with an exception: %s", attempt_number, attempts, error)
                 last_outcome = SourcingCycleOutcome(status="error", reason=str(error))
                 attempt_reasons.append(f"attempt {attempt_number}: {type(error).__name__}: {error}")
@@ -646,14 +687,23 @@ class ClipSourcerService:
                 f"No eligible clip was sourced after {attempts} attempts. "
                 + "; ".join(attempt_reasons)
             )
-            self._mark_scheduler_source_failed(
+            if had_exception:
+                self._mark_scheduler_source_failed(
+                    scheduler_state_path,
+                    scheduler_state,
+                    attempts=attempts,
+                    reason=failure_reason,
+                )
+                logger.info("ClipSourcer failed after %s attempts; ending this scheduler slot.", attempts)
+                return SourcingCycleOutcome(status="source_failed", reason=failure_reason)
+            self._mark_scheduler_source_skipped(
                 scheduler_state_path,
                 scheduler_state,
                 attempts=attempts,
                 reason=failure_reason,
             )
-            logger.info("No valid clip was sourced after %s attempts; ending this scheduler slot and waiting for the next one.", attempts)
-            return SourcingCycleOutcome(status="source_failed", reason=failure_reason)
+            logger.info("No valid clip was sourced after %s attempts; skipping this scheduler slot.", attempts)
+            return SourcingCycleOutcome(status="source_skipped", reason=failure_reason)
 
         return last_outcome
 

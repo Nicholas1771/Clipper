@@ -1,9 +1,11 @@
 import importlib.util
 import os
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -90,3 +92,37 @@ class AccountEnabledTests(unittest.TestCase):
     def test_disabled_wait_handles_interrupt(self):
         with patch.object(launcher.time, "sleep", side_effect=KeyboardInterrupt):
             self.assertEqual(launcher.wait_while_disabled(), 0)
+
+    def test_seconds_until_next_day_uses_account_timezone(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "accounts").mkdir()
+            (root / "accounts" / "example.env").write_text("TIMEZONE_NAME=America/New_York\n", encoding="utf-8")
+            now = datetime(2026, 12, 16, 23, 0, tzinfo=ZoneInfo("America/New_York"))
+            self.assertEqual(3600, launcher.seconds_until_next_day(root, "example", now))
+
+    def test_pipeline_retries_with_capped_exponential_backoff(self):
+        with TemporaryDirectory() as tmp, \
+             patch.object(launcher, "launch_processes", side_effect=[1, 1, 1, 1, 0]) as launch, \
+             patch.object(launcher, "RETRY_MAX_SECONDS", 240), \
+             patch.object(launcher, "seconds_until_next_day", return_value=3600), \
+             patch.object(launcher.time, "sleep") as sleep:
+            result = launcher.run_with_retries(
+                [], stop_mode=False, test_mode=False, profile="example", repo_root=Path(tmp),
+            )
+        self.assertEqual(0, result)
+        self.assertEqual(5, launch.call_count)
+        self.assertEqual([60, 120, 240, 3600], [call.args[0] for call in sleep.call_args_list])
+
+    def test_four_hour_retry_then_waits_until_local_midnight(self):
+        with TemporaryDirectory() as tmp, \
+             patch.object(launcher, "launch_processes", side_effect=[1, 1, 0]) as launch, \
+             patch.object(launcher, "RETRY_INITIAL_SECONDS", launcher.RETRY_MAX_SECONDS), \
+             patch.object(launcher, "seconds_until_next_day", side_effect=[20000, 3600]), \
+             patch.object(launcher.time, "sleep") as sleep, \
+             patch("builtins.print"):
+            result = launcher.run_with_retries(
+                [], stop_mode=False, test_mode=False, profile="example", repo_root=Path(tmp),
+            )
+        self.assertEqual(0, result)
+        self.assertEqual([launcher.RETRY_MAX_SECONDS, 3600], [call.args[0] for call in sleep.call_args_list])

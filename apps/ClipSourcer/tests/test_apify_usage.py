@@ -58,11 +58,11 @@ class ApifyUsageTests(unittest.TestCase):
             service = ClipSourcerService(config)
             with mock.patch("clipsourcer.apify_client.requests.post", return_value=response) as post:
                 first = service.run_once(bypass_schedule=True)
+                first_metadata = read_run_reporting(first.result.manifest_path.parent.parent)
                 second = ClipSourcerService(config).run_once(bypass_schedule=True)
             self.assertEqual(1, post.call_count)
             self.assertEqual("sourced", first.status)
             self.assertEqual("sourced", second.status)
-            first_metadata = read_run_reporting(first.result.manifest_path.parent.parent)
             second_metadata = read_run_reporting(second.result.manifest_path.parent.parent)
             self.assertNotEqual(first_metadata["run_id"], second_metadata["run_id"])
             self.assertEqual(2, apify_usage(config.output_dir, run_id=first_metadata["run_id"]).requests)

@@ -308,7 +308,7 @@ class ServiceTests(unittest.TestCase):
 
             self.assertEqual("sourced", outcome.status)
 
-    def test_run_once_marks_scheduler_slot_failed_after_three_attempts(self) -> None:
+    def test_run_once_skips_slot_when_no_valid_clip_is_sourced(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             config = build_config(root)
@@ -329,15 +329,16 @@ class ServiceTests(unittest.TestCase):
             )
 
             service = ClipSourcerService(config, fetch_items=lambda _config: [])
-            with patch("common.alerts.send_email_alert", return_value=True) as email:
+            with patch("clipsourcer.service.send_email_alert", return_value=True) as email:
                 outcome = service.run_once()
 
-            self.assertEqual("source_failed", outcome.status)
+            self.assertEqual("source_skipped", outcome.status)
             payload = json.loads(scheduler_state_path.read_text(encoding="utf-8"))
-            self.assertEqual("source_failed", payload["phase"])
+            self.assertEqual("source_skipped", payload["phase"])
             self.assertEqual(3, payload["source_attempts"])
-            self.assertEqual("ClipSourcer", payload["failure_stage"])
+            self.assertIn("No eligible clip was sourced after 3 attempts", payload["source_skip_reason"])
             self.assertEqual(1, email.call_count)
+            self.assertEqual("Skip - ClipSourcer", email.call_args.kwargs["subject"])
             self.assertIn("No eligible clip was sourced after 3 attempts", email.call_args.kwargs["body"])
             self.assertIn("the source returned no candidates", email.call_args.kwargs["body"])
 
