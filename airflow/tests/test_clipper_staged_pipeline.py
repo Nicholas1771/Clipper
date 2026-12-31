@@ -110,12 +110,26 @@ class StagedPipelineTests(unittest.TestCase):
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [
-            ("sample", "instagram", "clip", "queued", "instagram-000"),
-            None,
+            ("sample", "instagram", "clip", "queued", "instagram-000", "creator"),
+            (False,),
+            (True,),
             ("another-run",),
         ]
         with patch.object(staged, "connect_state_db", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "already has active"):
+                staged.claim_stage_run("sample-clip", "sample", "instagram", OWNER)
+        self.assertFalse(any(call.args[0].startswith("UPDATE") for call in cursor.execute.call_args_list))
+
+    def test_claim_blocks_a_disabled_creator_flow(self):
+        connection = MagicMock()
+        cursor = connection.cursor.return_value.__enter__.return_value
+        cursor.fetchone.side_effect = [
+            ("sample", "instagram", "clip", "queued", "instagram-000", "creator"),
+            (False,),
+            (False,),
+        ]
+        with patch.object(staged, "connect_state_db", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "not enabled"):
                 staged.claim_stage_run("sample-clip", "sample", "instagram", OWNER)
         self.assertFalse(any(call.args[0].startswith("UPDATE") for call in cursor.execute.call_args_list))
 

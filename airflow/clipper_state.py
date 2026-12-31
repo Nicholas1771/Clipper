@@ -71,8 +71,12 @@ CREATOR_COLUMNS = (
 )
 ACCOUNT_SELECT = (
     f"SELECT {', '.join('a.' + column for column in ACCOUNT_COLUMNS)}, "
-    f"(SELECT json_agg(row_to_json(c) ORDER BY c.creator_id) FROM (SELECT {', '.join(CREATOR_COLUMNS)} "
-    "FROM clipper.account_creator WHERE account_id = a.account_id) AS c) AS creators, a.status "
+    f"(SELECT json_agg(row_to_json(c) ORDER BY c.creator_id) FROM (SELECT {', '.join('ac.' + column for column in CREATOR_COLUMNS)}, "
+    "COALESCE((SELECT json_object_agg(f.platform, f.enabled AND "
+    "(f.start_date IS NULL OR f.start_date <= (now() AT TIME ZONE a.timezone)::date)) "
+    "FROM clipper.account_creator_flow f "
+    "WHERE f.account_id = ac.account_id AND f.creator_id = ac.creator_id), '{}'::json) AS flows "
+    "FROM clipper.account_creator ac WHERE ac.account_id = a.account_id) AS c) AS creators, a.status "
     "FROM clipper.account AS a"
 )
 # Provisioned accounts: they have DAGs and can be stopped and started.
@@ -245,8 +249,15 @@ def effective_creators(config: dict[str, Any]) -> list[dict[str, Any]]:
     mode = youtube_selection_mode(config)
     result = []
     for creator in config["creators"]:
-        instagram = creator["instagram_posts_per_day"] if config["instagram_account_name"] else 0
-        youtube = creator["youtube_posts_per_day"] if config["youtube_account_name"] else 0.0
+        flows = creator.get("flows") or {}
+        instagram = (
+            creator["instagram_posts_per_day"]
+            if config["instagram_account_name"] and flows.get("instagram", True) else 0
+        )
+        youtube = (
+            creator["youtube_posts_per_day"]
+            if config["youtube_account_name"] and flows.get("youtube", True) else 0.0
+        )
         if mode == "shared":
             # Fractions remain only when ranked sourcing fell back because there is no Instagram account.
             youtube = float(math.ceil(youtube))
@@ -277,7 +288,7 @@ def _validate_creator(
 ) -> dict[str, Any]:
     if not isinstance(item, dict):
         raise ValueError(f"{label} must be an object.")
-    unknown = set(item) - set(CREATOR_COLUMNS)
+    unknown = set(item) - {*CREATOR_COLUMNS, "flows"}
     missing = set(REQUIRED_CREATOR_KEYS) - set(item)
     if unknown:
         raise ValueError(f"Unsupported {label} keys: {', '.join(sorted(unknown))}.")
@@ -300,6 +311,11 @@ def _validate_creator(
     branding = _optional_text(item.get("kick_branding_path"), f"{label}.kick_branding_path")
     if branding:
         _require_branding_asset(branding, f"{label}.kick_branding_path", repo_root, require_assets)
+    flows = item.get("flows") or {}
+    if not isinstance(flows, dict) or set(flows) - {"instagram", "youtube"}:
+        raise ValueError(f"{label}.flows must contain only instagram and youtube booleans.")
+    if any(not isinstance(value, bool) for value in flows.values()):
+        raise ValueError(f"{label}.flows must contain only instagram and youtube booleans.")
     return {
         "creator_id": creator_id,
         "streamer_name": _require_text(item["streamer_name"], f"{label}.streamer_name"),
@@ -324,6 +340,7 @@ def _validate_creator(
             item.get("authorized_download_profiles", []), f"{label}.authorized_download_profiles",
         ),
         "kick_branding_path": branding,
+        "flows": {"instagram": flows.get("instagram", True), "youtube": flows.get("youtube", True)},
     }
 
 
@@ -698,6 +715,12 @@ def register_new_account(config: dict[str, Any]) -> None:
                         f"VALUES ({', '.join(['%s'] * (len(CREATOR_COLUMNS) + 1))})",
                         [account_id, *(creator[column] for column in CREATOR_COLUMNS)],
                     )
+                    for platform, enabled in creator["flows"].items():
+                        cursor.execute(
+                            "INSERT INTO clipper.account_creator_flow "
+                            "(account_id, creator_id, platform, enabled) VALUES (%s, %s, %s, %s)",
+                            (account_id, creator["creator_id"], platform, enabled),
+                        )
     finally:
         connection.close()
 

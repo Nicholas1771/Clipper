@@ -84,6 +84,8 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | `kick_branding_path` | `text?` | Overlay under `clipper-editor/overlays/kick`; null adds none |
 | `create_datetime_utc` | `timestamp` | Added time, UTC |
 
+**`account_creator_flow`**: typed activation state per account, creator and platform. Key: `account_id`, `creator_id`, `platform`. `enabled` removes or adds that quota at runtime, and `start_date` delays an enabled flow until that local calendar day. Disabling skips future unclaimed `pending` or `queued` runs; a working run cannot be disabled.
+
 ## Host settings
 
 **`app_settings`** has a single row. Defaults are in [002_app_settings.sql](../airflow/sql/002_app_settings.sql).
@@ -106,6 +108,7 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | `clip` | `id`; one non-rejected row per `run_id` and per `(account_id, local_date, slot_key)` | Every [run](PIPELINE.md#runs) and every rejected source clip: `slot_at`, `kind`, `platform`, `stage`, `rejection_reason`, `creator_id`, `creator_name`, `queue_run_dir`, `source_clip_id`, `source_url`, `source_account_name`, `source_clip_view_count`, `source_likes`, `source_shares`, `source_comments`, `source_saves`, `source_clip_age_hours`, `viral_score`, `post_id`, `post_url`, `published_at`, `post_view_count`, `post_views_checked_at`, `error`, `execution_owner` |
 | `platform_daily_plans` | `account_id`, `platform`, `local_date` | `timezone_name`, `plan` |
 | `candidate_caches` | `account_id`, `creator_id` | Search results not yet used |
+| `admin_audit` | `id` | Admin-only before/after record for account, creator and flow changes |
 
 The view `run` is `clip` without the rejected rows. A source clip is on at most one sourced run per account. Removing a creator removes its candidate cache, not its clip history.
 

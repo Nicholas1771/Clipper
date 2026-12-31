@@ -11,6 +11,8 @@ API secrets are in AWS Systems Manager Parameter Store (`us-east-2`) as `SecureS
 | `r2-access-key-id`, `r2-secret-access-key` | R2 media storage; only if R2 is configured |
 | `alert-email-username`, `alert-email-password` | Alert emails |
 | `airflow-admin-password` | Airflow UI, written by `airflow/bootstrap_admin.py` |
+| `dashboard-admin-username` | Clipper dashboard Admin login |
+| `dashboard-admin-password` | Clipper dashboard Admin login; generated on first install if absent |
 
 A parameter that does not exist counts as unset. Change one with `aws ssm put-parameter --overwrite --type SecureString`, keeping the value out of shell history. Do not put AWS access keys on the host.
 

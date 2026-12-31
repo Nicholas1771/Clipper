@@ -1,0 +1,28 @@
+[Unit]
+Description=Authenticated Clipper dashboard admin API
+After=postgresql.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=clipperadmin
+Group=clipperadmin
+WorkingDirectory=/opt/clipper-dashboard
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m clipdashboard.admin_server
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET
+# Binds only to localhost, but may reach EC2 metadata and SSM to read credentials.
+CPUQuota=25%
+MemoryMax=200M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

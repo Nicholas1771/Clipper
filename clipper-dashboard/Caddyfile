@@ -10,5 +10,10 @@
 }
 
 __HOST__ {
+	@admin path /api/admin/*
+	handle @admin {
+		reverse_proxy 127.0.0.1:8051
+	}
+
 	reverse_proxy 127.0.0.1:8050
 }

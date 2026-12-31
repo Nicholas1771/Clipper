@@ -152,26 +152,30 @@ def clips(cursor: Any) -> list[dict[str, Any]]:
                 "ORDER BY post_view_count DESC")
 
 
-def readable_tables(cursor: Any) -> list[str]:
+def readable_tables(cursor: Any, *, include_views: bool = False) -> list[str]:
     # Privileges decide what is listed, so anything not granted stays invisible.
+    excluded = "" if include_views else "AND c.relname <> 'ai_costs'"
     return [
         row["name"] for row in rows(cursor,
             "SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE n.nspname = 'clipper' AND c.relkind IN ('r', 'v') AND c.relname <> 'ai_costs' "
+            f"WHERE n.nspname = 'clipper' AND c.relkind IN ('r', 'v') {excluded} "
             "AND has_table_privilege(c.oid, 'SELECT') ORDER BY 1")
     ]
 
 
-def tables(cursor: Any) -> list[dict[str, Any]]:
+def tables(cursor: Any, *, admin: bool = False) -> list[dict[str, Any]]:
     result = []
-    for name in readable_tables(cursor):
+    for name in readable_tables(cursor, include_views=admin):
         cursor.execute(sql.SQL("SELECT count(*) FROM clipper.{}").format(sql.Identifier(name)))
         result.append({"name": name, "rows": cursor.fetchone()[0]})
     return result
 
 
-def table(cursor: Any, name: str, sort: str, direction: str, page: int, search: str) -> dict[str, Any]:
-    if name not in readable_tables(cursor):
+def table(
+    cursor: Any, name: str, sort: str, direction: str, page: int, search: str,
+    *, admin: bool = False,
+) -> dict[str, Any]:
+    if name not in readable_tables(cursor, include_views=admin):
         raise LookupError("Unknown table.")
     columns = [
         row["name"] for row in rows(cursor,

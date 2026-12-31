@@ -8,6 +8,7 @@ const state = {
   costs: { period: "mtd" },
   sorts: {},
   table: { name: "", sort: "", direction: "", page: 0, q: "" },
+  admin: null,
 };
 
 function el(tag, attributes, ...children) {
@@ -24,6 +25,19 @@ async function get(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error("Could not load data (" + response.status + ").");
   return response.json();
+}
+
+async function request(url, body, method = "POST") {
+  const headers = { "Content-Type": "application/json" };
+  if (state.admin && state.admin.authenticated) headers["X-CSRF-Token"] = state.admin.csrf;
+  const response = await fetch(url, { method, headers, body: JSON.stringify(body) });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Request failed (" + response.status + ").");
+  return result;
+}
+
+async function loadAdminSession() {
+  state.admin = await get("/api/admin/session");
 }
 
 const money = (value) => value > 0 && value < 0.01 ? "<$0.01" : "$" + (value || 0).toFixed(2);
@@ -259,18 +273,26 @@ async function clips() {
 }
 
 async function tables() {
-  const list = await get("/api/tables");
+  const full = Boolean(state.admin && state.admin.authenticated);
+  const list = await get(full ? "/api/admin/tables" : "/api/tables");
   const current = state.table;
   if (!list.some((t) => t.name === current.name)) current.name = list.some((t) => t.name === "clip") ? "clip" : list[0].name;
   const query = new URLSearchParams({ name: current.name, sort: current.sort, direction: current.direction, page: current.page, q: current.q });
-  const result = await get("/api/table?" + query);
+  const result = await get((full ? "/api/admin/table?" : "/api/table?") + query);
   const open = (name) => () => { Object.assign(current, { name, sort: "", direction: "", page: 0, q: "" }); render(); };
   const head = result.columns.map((column) => el("th", {
     onclick: () => {
       current.direction = result.sort === column && result.direction === "asc" ? "desc" : "asc";
       current.sort = column;
       current.page = 0;
-      render();
+      (async () => {
+        try {
+          await loadAdminSession();
+        } catch {
+          state.admin = { authenticated: false, csrf: "", username: "" };
+        }
+        render();
+      })();
     },
   }, column + (result.sort === column ? (result.direction === "asc" ? " ▲" : " ▼") : "")));
   const body = result.rows.map((row) => el("tr", {}, result.columns.map((column) => {
@@ -281,7 +303,9 @@ async function tables() {
   })));
   const pages = Math.max(1, Math.ceil(result.total / result.page_size));
   const turn = (step) => () => { current.page += step; render(); };
-  return [el("div", { class: "state" },
+  return [
+    full ? el("div", { class: "notice" }, "Admin full-state view. Values are shown without public redaction.") : null,
+    el("div", { class: "state" },
     el("div", { class: "side" }, list.map((t) => el("button", {
       type: "button", class: t.name === current.name ? "active" : "", onclick: open(t.name),
     }, el("span", {}, t.name), el("span", {}, t.rows.toLocaleString())))),
@@ -303,7 +327,147 @@ async function tables() {
         el("button", { type: "button", disabled: current.page + 1 >= pages, onclick: turn(1) }, "Next"))))];
 }
 
-const VIEWS = { overview, runs, costs, clips, state: tables };
+function formValue(specification, value) {
+  const type = typeof specification === "object" ? specification.type : specification;
+  if (type === "boolean") return Boolean(value);
+  if (type === "text[]") return String(value || "").split(",").map((item) => item.trim()).filter(Boolean);
+  if (type === "integer") return Number(value);
+  if (type === "number") return Number(value);
+  if (type === "date?") return value || null;
+  if (type.endsWith("?")) return value || null;
+  return value;
+}
+
+function editor(kind, schema, record, existing) {
+  const values = Object.assign({}, record);
+  const inputs = {};
+  const form = el("form", { class: "editor" });
+  for (const [field, specification] of Object.entries(schema)) {
+    const type = typeof specification === "object" ? specification.type : specification;
+    let input;
+    if (type === "boolean") {
+      input = el("input", { type: "checkbox", checked: Boolean(values[field]) });
+    } else if (typeof specification === "object" && specification.choices) {
+      input = select(field, values[field] || "", specification.choices.map((value) => [value, value]), (value) => {
+        inputs[field].value = value;
+      });
+    } else if (type === "text[]") {
+      input = el("input", { type: "text", value: (values[field] || []).join(", ") });
+    } else {
+      input = el("input", {
+        type: type === "integer" || type === "number" ? "number" : type === "date?" ? "date" : "text",
+        step: type === "number" ? "any" : type === "integer" ? "1" : null,
+        value: values[field] ?? "",
+        disabled: existing && field.endsWith("_id"),
+      });
+    }
+    inputs[field] = input;
+    form.append(el("label", {}, field.replaceAll("_", " "), input));
+  }
+  const error = el("p", { class: "error muted" }, "");
+  form.append(error, el("button", { type: "submit", class: "active" }, existing ? "Save" : "Add"));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const payload = {};
+    for (const [field, specification] of Object.entries(schema)) {
+      const type = typeof specification === "object" ? specification.type : specification;
+      payload[field] = formValue(specification, type === "boolean" ? inputs[field].checked : inputs[field].value);
+    }
+    try {
+      await request("/api/admin/" + kind, payload);
+      show(kind[0].toUpperCase() + kind.slice(1), "Saved.");
+      await render();
+    } catch (caught) {
+      error.textContent = caught.message;
+    }
+  });
+  return el("details", { open: !existing }, el("summary", {}, existing
+    ? "Edit " + (record.account_id || "") + (record.creator_id ? " / " + record.creator_id : "")
+    : "Add " + kind), form);
+}
+
+const ACCOUNT_DEFAULT = {
+  account_id: "", instagram_account_name: "", youtube_account_name: "", status: "pending",
+  source_youtube_from_instagram_ranked: false, instagram_user_id: "", instagram_caption_file: "",
+  instagram_cover_image: "", caption_prefix: "", youtube_privacy_status: "public", youtube_category_id: "24",
+  timezone: "America/New_York", instagram_start_hour: 10, instagram_end_hour: 22, youtube_start_hour: 8,
+  youtube_end_hour: 22, min_gap_minutes: 60, queue_dir: "", s3_key_prefix: "", platform_start_date: null,
+};
+const CREATOR_DEFAULT = {
+  account_id: "", creator_id: "", streamer_name: "", streamer_hashtag: "", instagram_posts_per_day: 0,
+  youtube_posts_per_day: 0, source_hashtags: [], keyword_filter: "", lookback_hours: 48,
+  minimum_view_count: 1000, download_video_files: false, authorized_download_profiles: [],
+  require_source_kick_branding: true, kick_branding_path: "",
+};
+
+async function adminView() {
+  if (!state.admin || !state.admin.authenticated) {
+    const username = el("input", { name: "username", autocomplete: "username", required: true });
+    const password = el("input", { name: "password", type: "password", autocomplete: "current-password", required: true });
+    const error = el("p", { class: "error muted" }, "");
+    return [el("div", { class: "login" },
+      el("h2", {}, "Admin sign in"),
+      el("p", { class: "muted" }, "The public dashboard remains read-only. Admin credentials are held in SSM."),
+      el("form", { onsubmit: async (event) => {
+        event.preventDefault();
+        try {
+          state.admin = await request("/api/admin/login", { username: username.value, password: password.value });
+          password.value = "";
+          await render();
+        } catch (caught) {
+          error.textContent = caught.message;
+        }
+      } }, el("label", {}, "Username", username), el("label", {}, "Password", password), error,
+      el("button", { type: "submit", class: "active" }, "Sign in")))];
+  }
+  const configuration = await get("/api/admin/config");
+  const flowRows = configuration.flows.map((flow) => {
+    const enabled = el("input", { type: "checkbox", checked: flow.enabled });
+    const start = el("input", { type: "date", value: flow.start_date || "" });
+    return {
+      ...flow,
+      enabled: enabled,
+      start_date: start,
+      save: el("button", { type: "button", onclick: async () => {
+        try {
+          await request("/api/admin/flow", {
+            account_id: flow.account_id, creator_id: flow.creator_id, platform: flow.platform,
+            enabled: enabled.checked, start_date: start.value || null,
+          });
+          await render();
+        } catch (error) {
+          show("Flow was not changed", error.message);
+        }
+      } }, "Save"),
+    };
+  });
+  return [
+    el("div", { class: "admin-head" },
+      el("div", {}, el("h2", {}, "Administration"), el("p", { class: "muted" },
+        "Signed in as " + state.admin.username + ". Config changes apply to future runs; active work is protected.")),
+      el("button", { type: "button", onclick: async () => {
+        await request("/api/admin/logout", {});
+        state.admin = { authenticated: false, csrf: "", username: "" };
+        render();
+      } }, "Sign out")),
+    el("h2", {}, "Accounts"),
+    editor("account", configuration.schema.account, ACCOUNT_DEFAULT, false),
+    ...configuration.accounts.map((item) => editor("account", configuration.schema.account, item, true)),
+    el("h2", {}, "Creators"),
+    editor("creator", configuration.schema.creator, CREATOR_DEFAULT, false),
+    ...configuration.creators.map((item) => editor("creator", configuration.schema.creator, item, true)),
+    el("h2", {}, "Account / creator flows"),
+    el("p", { class: "muted" }, "A disabled flow skips unclaimed pending and queued runs. Changes to enabled flows affect the next plan."),
+    grid("flows", [
+      ["account_id", "Account"], ["creator_id", "Creator"], ["platform", "Platform"],
+      ["enabled", "Enabled", { render: (value) => value }],
+      ["start_date", "Effective date", { render: (value) => value }], ["save", "", { render: (value) => value }],
+    ], flowRows),
+    el("p", { class: "muted" }, "Every successful change is written to clipper.admin_audit."),
+  ];
+}
+
+const VIEWS = { overview, runs, costs, clips, state: tables, admin: adminView };
 let generation = 0;
 
 async function render() {

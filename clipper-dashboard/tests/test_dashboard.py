@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 try:
-    from clipdashboard import data, server
+    from clipdashboard import admin, admin_server, auth, data, server
     from clipdashboard.redact import HIDDEN, redact
 except ImportError:
     data = None
@@ -71,6 +71,62 @@ class DashboardTests(unittest.TestCase):
             with self.subTest(url=request.full_url), self.assertRaises(HTTPError) as error:
                 urlopen(request)
             self.assertEqual(status, error.exception.code)
+
+    def test_admin_login_requires_session_and_validates_csrf(self):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), admin_server.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://127.0.0.1:{httpd.server_port}"
+        auth._sessions.clear()
+        auth._attempts.clear()
+        with patch.object(auth, "credentials", return_value=("owner", "correct-horse")):
+            with self.assertRaises(HTTPError) as unauthorized:
+                urlopen(base + "/api/admin/config")
+            self.assertEqual(401, unauthorized.exception.code)
+            request = Request(
+                base + "/api/admin/login", method="POST",
+                data=json.dumps({"username": "owner", "password": "correct-horse"}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(request) as response:
+                logged = json.load(response)
+                cookie = response.headers["Set-Cookie"]
+            self.assertTrue(logged["authenticated"])
+            self.assertIn("HttpOnly", cookie)
+            self.assertIn("Secure", cookie)
+            token = cookie.split(";", 1)[0]
+            bad = Request(
+                base + "/api/admin/account", method="POST", data=b"{}",
+                headers={"Cookie": token, "Content-Type": "application/json",
+                         "Origin": base, "X-CSRF-Token": "wrong"},
+            )
+            with self.assertRaises(HTTPError) as forbidden:
+                urlopen(bad)
+            self.assertEqual(403, forbidden.exception.code)
+
+    def test_admin_forms_validate_typed_account_and_creator_fields(self):
+        account = admin.account_payload({
+            "account_id": "sample", "instagram_account_name": "Sample",
+            "youtube_account_name": None, "status": "active",
+            "source_youtube_from_instagram_ranked": False, "instagram_user_id": "ig",
+            "instagram_caption_file": None, "instagram_cover_image": None, "caption_prefix": None,
+            "youtube_privacy_status": "public", "youtube_category_id": "24",
+            "timezone": "America/New_York", "instagram_start_hour": 10, "instagram_end_hour": 22,
+            "youtube_start_hour": 8, "youtube_end_hour": 20, "min_gap_minutes": 60,
+            "queue_dir": None, "s3_key_prefix": None, "platform_start_date": None,
+        })
+        self.assertEqual("active", account["status"])
+        with self.assertRaisesRegex(ValueError, "timezone"):
+            admin.account_payload({**account, "timezone": "Not/AZone"})
+        creator = {
+            "account_id": "sample", "creator_id": "one", "streamer_name": "One", "streamer_hashtag": "one",
+            "instagram_posts_per_day": 2, "youtube_posts_per_day": 0, "source_hashtags": ["one"],
+            "keyword_filter": None, "lookback_hours": 48, "minimum_view_count": 1000,
+            "download_video_files": True, "authorized_download_profiles": ["profile"],
+            "require_source_kick_branding": True, "kick_branding_path": None,
+        }
+        self.assertEqual(["profile"], admin.creator_payload(creator)["authorized_download_profiles"])
 
 
 if __name__ == "__main__":

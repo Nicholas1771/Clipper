@@ -1,4 +1,4 @@
--- Platform tokens. Never grant this table to the dashboard role.
+-- Platform tokens. Never grant this table to the public dashboard role.
 CREATE TABLE IF NOT EXISTS clipper.credential_state (
     account_id text PRIMARY KEY,
     instagram_access_token text,

@@ -5,10 +5,27 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'clipperweb') THEN
         CREATE ROLE clipperweb LOGIN;
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'clipperadmin') THEN
+        CREATE ROLE clipperadmin LOGIN;
+    END IF;
 END $$;
 ALTER ROLE clipperweb CONNECTION LIMIT 6;
 ALTER ROLE clipperweb SET default_transaction_read_only = on;
 ALTER ROLE clipperweb SET statement_timeout = '5s';
+ALTER ROLE clipperadmin CONNECTION LIMIT 3;
+ALTER ROLE clipperadmin SET statement_timeout = '10s';
+
+CREATE TABLE IF NOT EXISTS clipper.admin_audit (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    admin_name text NOT NULL,
+    action text NOT NULL,
+    account_id text,
+    creator_id text,
+    platform text,
+    before_value jsonb,
+    after_value jsonb NOT NULL,
+    occurred_at timestamptz NOT NULL DEFAULT now()
+);
 
 -- Costs that are not metered per call. Edit usd_per_day when the AWS bill changes.
 CREATE TABLE IF NOT EXISTS clipper.fixed_costs (
@@ -51,8 +68,17 @@ GRANT USAGE ON SCHEMA clipper TO clipperweb;
 -- Listed one by one so that a new table is never published by accident.
 GRANT SELECT ON
     clipper.account, clipper.account_creator, clipper.clip,
+    clipper.account_creator_flow,
     clipper.candidate_caches, clipper.platform_daily_plans,
     clipper.reporting_apify, clipper.reporting_gemini,
     clipper.retention_policies, clipper.fixed_costs,
     clipper.ai_costs
 TO clipperweb;
+
+GRANT USAGE ON SCHEMA clipper TO clipperadmin;
+GRANT SELECT ON ALL TABLES IN SCHEMA clipper TO clipperadmin;
+GRANT INSERT, UPDATE ON
+    clipper.account, clipper.account_creator, clipper.account_creator_flow
+TO clipperadmin;
+GRANT INSERT ON clipper.admin_audit TO clipperadmin;
+GRANT USAGE ON SEQUENCE clipper.admin_audit_id_seq TO clipperadmin;

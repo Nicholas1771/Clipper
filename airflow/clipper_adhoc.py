@@ -33,7 +33,7 @@ def create_run(account_id: str, creator_id: str, requested_platform: str) -> str
     if platform not in {"instagram", "youtube"}:
         raise ValueError("Choose exactly one platform: instagram or youtube.")
     available = set()
-    if account["instagram_account_name"]:
+    if creator["instagram_posts_per_day"] > 0:
         available.add("instagram")
     if creator["youtube_posts_per_day"] > 0:
         available.add("youtube")

@@ -43,14 +43,14 @@ def claim_stage_run(run_id: str, account_id: str, platform: str, owner: str) -> 
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT account_id, platform, kind, stage, slot_key FROM clipper.run "
+                    "SELECT account_id, platform, kind, stage, slot_key, creator_id FROM clipper.run "
                     "WHERE run_id = %s FOR UPDATE",
                     (run_id,),
                 )
                 row = cursor.fetchone()
                 if row is None:
                     raise ValueError("Clip run does not exist.")
-                account, run_platform, kind, stage, slot_key = row
+                account, run_platform, kind, stage, slot_key, creator_id = row
                 if account != account_id or run_platform != platform:
                     raise ValueError("Run does not belong to the requested account and platform.")
                 if not is_platform_run(slot_key):
@@ -61,6 +61,17 @@ def claim_stage_run(run_id: str, account_id: str, platform: str, owner: str) -> 
                     raise RuntimeError(f"Run cannot be claimed at stage {stage}.")
                 if platform_is_stopped(cursor, account_id, platform):
                     raise RuntimeError(f"Account {account_id} is stopped or has no {platform} account.")
+                if kind == "clip":
+                    cursor.execute(
+                        "SELECT f.enabled AND "
+                        "(f.start_date IS NULL OR f.start_date <= (now() AT TIME ZONE a.timezone)::date) "
+                        "FROM clipper.account_creator_flow f JOIN clipper.account a USING (account_id) "
+                        "WHERE f.account_id = %s AND f.creator_id = %s AND f.platform = %s",
+                        (account_id, creator_id, platform),
+                    )
+                    flow = cursor.fetchone()
+                    if flow is None or not flow[0]:
+                        raise RuntimeError(f"The {platform} flow for creator {creator_id} is not enabled.")
                 cursor.execute(
                     "SELECT run_id FROM clipper.run WHERE account_id = %s "
                     "AND run_id <> %s AND stage = ANY(%s) LIMIT 1",

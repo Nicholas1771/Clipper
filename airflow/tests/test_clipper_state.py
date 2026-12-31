@@ -121,6 +121,16 @@ class AccountConfigTests(unittest.TestCase):
         self.assertEqual("a,b", settings["AUTHORIZED_DOWNLOAD_PROFILES"])
         self.assertNotIn("OVERLAY_IMAGE_PATH", settings)
 
+    def test_disabled_creator_platform_flow_has_no_quota(self) -> None:
+        config = valid_config()
+        config["creators"][0]["flows"] = {"instagram": False, "youtube": True}
+        normalized = clipper_state.validate_account_config(config)
+        self.assertEqual(
+            [(creator["id"], creator["instagram_posts_per_day"], creator["youtube_posts_per_day"])
+             for creator in clipper_state.effective_creators(normalized)],
+            [("samplecreator", 0, 1.0)],
+        )
+
     def test_lookback_and_minimum_views_are_required_per_creator(self) -> None:
         for column in ("lookback_hours", "minimum_view_count"):
             config = valid_config()
@@ -154,12 +164,18 @@ class AccountConfigTests(unittest.TestCase):
         with patch.object(clipper_state, "connect_state_db", return_value=connection):
             clipper_state.register_new_account(valid_config())
 
-        _, account, creator = cursor.execute.call_args_list
+        account = next(call for call in cursor.execute.call_args_list
+                       if call.args[0].startswith("INSERT INTO clipper.account ("))
+        creator = next(call for call in cursor.execute.call_args_list
+                       if call.args[0].startswith("INSERT INTO clipper.account_creator ("))
         self.assertIn("INSERT INTO clipper.account (", account.args[0])
         self.assertIn("'pending'", account.args[0])
         self.assertEqual(len(clipper_state.ACCOUNT_COLUMNS), len(account.args[1]))
         self.assertIn("INSERT INTO clipper.account_creator", creator.args[0])
         self.assertEqual("sampleclips", creator.args[1][0])
+        flows = [call for call in cursor.execute.call_args_list
+                 if call.args[0].startswith("INSERT INTO clipper.account_creator_flow")]
+        self.assertCountEqual(("instagram", "youtube"), [call.args[1][2] for call in flows])
 
     def test_registration_is_idempotent_and_only_revives_failed_accounts(self) -> None:
         for status, statements in (("active", 1), ("paused", 1), ("failed", 2)):

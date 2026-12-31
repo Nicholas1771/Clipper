@@ -70,6 +70,7 @@ Each account gets one plan per platform per local day (`clipper.platform_daily_p
 - The number of slots is the sum of the creators' posts per day. A plan built mid-day is scaled to the part of the window left.
 - Slots are spread randomly but evenly over the window, at least `min_gap_minutes` apart (never less than 60 seconds). A full day that cannot fit raises an error.
 - Creators are assigned to slots randomly, in proportion to their quotas.
+- A creator's quota is zero until `account_creator_flow` is enabled for that platform. A `start_date` activates it on that local date; disabled flows do not receive new work.
 - A platform with no account name gets no slots.
 
 ### Dispatch

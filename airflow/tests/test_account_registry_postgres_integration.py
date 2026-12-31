@@ -116,6 +116,25 @@ class AccountRegistryIntegrationTests(unittest.TestCase):
         self.assertEqual("instagram", run["platform"])
         self.assertEqual("queued", run["stage"])
 
+    def test_disabled_creator_flow_removes_it_from_runtime_and_ad_hoc_work(self):
+        account = "flow" + uuid4().hex[:12]
+        self.add_account(account, status="active")
+        self.execute(
+            "UPDATE clipper.account_creator_flow SET enabled = false "
+            "WHERE account_id = %s AND creator_id = 'samplecreator' AND platform = 'instagram'",
+            (account,),
+        )
+        runtime = load_runtime(account)
+        self.assertEqual(0, runtime.instagram_posts_per_day)
+        with self.assertRaisesRegex(ValueError, "not configured"):
+            clipper_adhoc.create_run(account, "samplecreator", "instagram")
+        self.execute(
+            "UPDATE clipper.account_creator_flow SET enabled = true "
+            "WHERE account_id = %s AND creator_id = 'samplecreator' AND platform = 'instagram'",
+            (account,),
+        )
+        self.assertEqual(1, load_runtime(account).instagram_posts_per_day)
+
     def test_stop_start_and_activation_use_the_account_row(self):
         account = "dynamic" + uuid4().hex[:12]
         self.add_account(account, status="active")

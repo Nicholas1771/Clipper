@@ -51,10 +51,35 @@ CREATE TABLE IF NOT EXISTS clipper.account_creator (
     PRIMARY KEY (account_id, creator_id)
 );
 
+-- Platform activation is per account and creator. Quotas define how many posts
+-- to plan; flow rows define whether those posts are enabled.
+CREATE TABLE IF NOT EXISTS clipper.account_creator_flow (
+    account_id text NOT NULL,
+    creator_id text NOT NULL,
+    platform text NOT NULL CHECK (platform IN ('instagram', 'youtube')),
+    enabled boolean NOT NULL DEFAULT true,
+    start_date date,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, creator_id, platform),
+    CONSTRAINT account_creator_flow_creator_fkey
+        FOREIGN KEY (account_id, creator_id)
+        REFERENCES clipper.account_creator (account_id, creator_id) ON DELETE CASCADE
+);
+
+INSERT INTO clipper.account_creator_flow (account_id, creator_id, platform, enabled)
+SELECT account_id, creator_id, 'instagram', instagram_posts_per_day > 0
+FROM clipper.account_creator
+ON CONFLICT DO NOTHING;
+INSERT INTO clipper.account_creator_flow (account_id, creator_id, platform, enabled)
+SELECT account_id, creator_id, 'youtube', youtube_posts_per_day > 0
+FROM clipper.account_creator
+ON CONFLICT DO NOTHING;
+
 GRANT USAGE ON SCHEMA clipper TO airflow, ubuntu;
-GRANT SELECT, INSERT, UPDATE ON clipper.account, clipper.account_creator TO airflow;
+GRANT SELECT, INSERT, UPDATE ON
+    clipper.account, clipper.account_creator, clipper.account_creator_flow TO airflow;
 GRANT SELECT, UPDATE (status, platform_start_date) ON clipper.account TO ubuntu;
-GRANT SELECT ON clipper.account_creator TO ubuntu;
+GRANT SELECT ON clipper.account_creator, clipper.account_creator_flow TO ubuntu;
 
 -- One row per run (a planned or manual post), plus one 'rejected' row for every
 -- source clip that a run turned down. A clip is never picked twice.
