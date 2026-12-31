@@ -45,7 +45,7 @@ class DashboardTests(unittest.TestCase):
         cursor = MagicMock()
         with patch.object(data, "readable_tables", return_value=["clip"]):
             with self.assertRaises(LookupError):
-                data.table(cursor, "credential_state", "", "", 0, "")
+                data.table(cursor, "removed_table", "", "", 0, "")
             with patch.object(data, "rows", return_value=[{"name": "run_id"}]), self.assertRaises(LookupError):
                 data.table(cursor, "clip", "run_id; DROP TABLE x", "asc", 0, "")
         cursor.execute.assert_not_called()
@@ -127,6 +127,28 @@ class DashboardTests(unittest.TestCase):
         }
         self.assertEqual(["profile"], admin.creator_payload(creator)["authorized_download_profiles"])
 
+    def test_app_settings_are_typed_and_reject_out_of_range_values(self):
+        settings = {
+            "environment": "PROD", "source_attempts_per_slot": 3, "allow_download_bypass": False,
+            "gemini_model": "gemini", "watermark_model": "watermark", "kick_placement_model": "kick",
+            "context_model": "context", "gemini_timeout_seconds": 180, "title_prefix": "Clip",
+            "source_contrast": 1, "source_sharpness": 0, "watermark_top_y": 0.5,
+            "watermark_bottom_y": 0.5, "watermark_opacity": 0.42, "watermark_size": 0.02,
+            "watermark_font_file": None, "watermark_font_name": None, "kick_overlay_top_y": 0.1,
+            "kick_overlay_bottom_y": 0.8, "trim_start_seconds": 0, "trim_end_seconds": 0,
+            "audio_pitch_scale": 1, "ready_stability_seconds": 0, "facebook_app_id": "",
+            "youtube_client_id": "", "instagram_insights_api_version": "v24.0",
+            "post_view_threshold": 1000, "media_base_url": "", "r2_account_id": "",
+            "r2_bucket_name": "", "r2_public_base_url": "", "r2_key_prefix": "processing",
+            "s3_bucket_name": "", "s3_region": "", "s3_public_base_url": "", "s3_key_prefix": "processing",
+            "alert_email_enabled": True, "alert_email_smtp_host": "", "alert_email_smtp_port": 587,
+            "alert_email_use_tls": True, "alert_email_from": "", "alert_email_to": "",
+            "alert_email_timeout_seconds": 20,
+        }
+        self.assertEqual(1000, admin.settings_payload(settings)["post_view_threshold"])
+        with self.assertRaisesRegex(ValueError, "alert_email_smtp_port"):
+            admin.settings_payload({**settings, "alert_email_smtp_port": 70000})
+
     def test_disabling_flow_updates_clip_table_not_run_view(self):
         cursor = MagicMock()
         cursor.fetchone.side_effect = [
@@ -141,7 +163,8 @@ class DashboardTests(unittest.TestCase):
         })
         statements = [call.args[0] for call in cursor.execute.call_args_list]
         self.assertTrue(any("UPDATE clipper.clip SET stage = 'skipped'" in statement for statement in statements))
-        self.assertFalse(any("FROM clipper.run" in statement for statement in statements))
+        self.assertTrue(all("stage <> 'rejected'" not in statement or "clipper.clip" in statement
+                            for statement in statements))
 
 
 if __name__ == "__main__":

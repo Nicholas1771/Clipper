@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS clipper.account (
     queue_dir text,
     s3_key_prefix text,
     platform_start_date date,
+    instagram_access_token text,
+    instagram_token_type text,
+    instagram_page_id text,
+    instagram_token_expires_at timestamptz,
+    instagram_token_source text,
+    instagram_updated_at timestamptz,
+    youtube_refresh_token text,
+    youtube_updated_at timestamptz,
     create_datetime_utc timestamp NOT NULL DEFAULT (now() AT TIME ZONE 'utc')
 );
 CREATE UNIQUE INDEX IF NOT EXISTS account_instagram_name_idx ON clipper.account (lower(instagram_account_name));
@@ -61,6 +69,8 @@ CREATE TABLE IF NOT EXISTS clipper.account_creator_flow (
     youtube_start_date date,
     candidate_cache jsonb,
     candidate_cache_updated_at timestamptz,
+    instagram_plan jsonb,
+    youtube_plan jsonb,
     create_datetime_utc timestamp NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (account_id, creator_id)
@@ -70,6 +80,11 @@ GRANT USAGE ON SCHEMA clipper TO airflow, ubuntu;
 GRANT SELECT, INSERT, UPDATE ON
     clipper.account, clipper.creator, clipper.account_creator_flow TO airflow;
 GRANT SELECT, UPDATE (status, platform_start_date) ON clipper.account TO ubuntu;
+GRANT SELECT, UPDATE (
+    instagram_access_token, instagram_token_type, instagram_page_id,
+    instagram_token_expires_at, instagram_token_source, instagram_updated_at,
+    youtube_refresh_token, youtube_updated_at
+) ON clipper.account TO ubuntu;
 GRANT SELECT ON clipper.creator TO ubuntu;
 GRANT SELECT, UPDATE (candidate_cache, candidate_cache_updated_at, updated_at)
     ON clipper.account_creator_flow TO ubuntu;

@@ -1,6 +1,6 @@
 # AWS and secrets
 
-API secrets are in AWS Systems Manager Parameter Store (`us-east-2`) as `SecureString` parameters under `/clipper/prod/shared/`. Workers read them through the EC2 instance role when they need them (`load_secrets()` in `clipper-common/src/common/settings.py`, which lists the names). Platform tokens are per account in `clipper.credential_state`; see [STATE.md](STATE.md). Do not put secret values in database settings, repository files, DAG parameters, XCom, or logs.
+API secrets and the platform credential encryption key are in AWS Systems Manager Parameter Store (`us-east-2`) as `SecureString` parameters under `/clipper/prod/shared/`. Workers read them through the EC2 instance role when they need them. Per-account platform tokens are AES-GCM ciphertext on `clipper.account`; see [STATE.md](STATE.md). Do not put plaintext secret values in database settings, repository files, DAG parameters, XCom, or logs.
 
 | Parameter | Used for |
 |---|---|
@@ -13,6 +13,7 @@ API secrets are in AWS Systems Manager Parameter Store (`us-east-2`) as `SecureS
 | `airflow-admin-password` | Airflow UI, written by `airflow/bootstrap_admin.py` |
 | `dashboard-admin-username` | Clipper dashboard Admin login |
 | `dashboard-admin-password` | Clipper dashboard Admin login; generated on first install if absent |
+| `credential-encryption-key` | 32-byte AES-GCM key, base64-encoded, for per-account platform token ciphertext in `clipper.account` |
 
 A parameter that does not exist counts as unset. Change one with `aws ssm put-parameter --overwrite --type SecureString`, keeping the value out of shell history. Do not put AWS access keys on the host.
 

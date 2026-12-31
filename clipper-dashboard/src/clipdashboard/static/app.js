@@ -285,14 +285,7 @@ async function tables() {
       current.direction = result.sort === column && result.direction === "asc" ? "desc" : "asc";
       current.sort = column;
       current.page = 0;
-      (async () => {
-        try {
-          await loadAdminSession();
-        } catch {
-          state.admin = { authenticated: false, csrf: "", username: "" };
-        }
-        render();
-      })();
+      render();
     },
   }, column + (result.sort === column ? (result.direction === "asc" ? " ▲" : " ▼") : "")));
   const body = result.rows.map((row) => el("tr", {}, result.columns.map((column) => {
@@ -304,7 +297,7 @@ async function tables() {
   const pages = Math.max(1, Math.ceil(result.total / result.page_size));
   const turn = (step) => () => { current.page += step; render(); };
   return [
-    full ? el("div", { class: "notice" }, "Admin full-state view. Values are shown without public redaction.") : null,
+    ...(full ? [el("div", { class: "notice" }, "Admin full-state view. Values are shown without public redaction.")] : []),
     el("div", { class: "state" },
     el("div", { class: "side" }, list.map((t) => el("button", {
       type: "button", class: t.name === current.name ? "active" : "", onclick: open(t.name),
@@ -358,7 +351,7 @@ function editor(kind, schema, record, existing) {
         type: type === "integer" || type === "number" ? "number" : type === "date?" ? "date" : "text",
         step: type === "number" ? "any" : type === "integer" ? "1" : null,
         value: values[field] ?? "",
-        disabled: existing && field.endsWith("_id"),
+        disabled: existing && kind !== "settings" && field.endsWith("_id"),
       });
     }
     inputs[field] = input;
@@ -382,7 +375,8 @@ function editor(kind, schema, record, existing) {
     }
   });
   return el("details", { open: !existing }, el("summary", {}, existing
-    ? "Edit " + (record.account_id || "") + (record.creator_id ? " / " + record.creator_id : "")
+    ? (kind === "settings" ? "Edit app settings"
+      : "Edit " + (record.account_id || "") + (record.creator_id ? " / " + record.creator_id : ""))
     : "Add " + kind), form);
 }
 
@@ -403,7 +397,7 @@ const FLOW_DEFAULT = {
   instagram_enabled: false, youtube_enabled: false, instagram_start_date: null, youtube_start_date: null,
 };
 
-async function adminView() {
+async function adminView(section = "accounts") {
   if (!state.admin || !state.admin.authenticated) {
     const username = el("input", { name: "username", autocomplete: "username", required: true });
     const password = el("input", { name: "password", type: "password", autocomplete: "current-password", required: true });
@@ -424,41 +418,69 @@ async function adminView() {
       el("button", { type: "submit", class: "active" }, "Sign in")))];
   }
   const configuration = await get("/api/admin/config");
+  let content;
+  if (section === "accounts") {
+    content = [
+      editor("account", configuration.schema.account, ACCOUNT_DEFAULT, false),
+      ...configuration.accounts.map((item) => editor("account", configuration.schema.account, item, true)),
+    ];
+  } else if (section === "creators") {
+    content = [
+      editor("creator", configuration.schema.creator, CREATOR_DEFAULT, false),
+      ...configuration.creators.map((item) => editor("creator", configuration.schema.creator, item, true)),
+    ];
+  } else if (section === "flows") {
+    content = [
+      el("p", { class: "muted" }, "One pipeline belongs to each account + creator pair. Platform quotas, dates, enablement, and its candidate cache are stored together."),
+      editor("flow", configuration.schema.flow, FLOW_DEFAULT, false),
+      ...configuration.flows.map((item) => editor("flow", configuration.schema.flow, item, true)),
+    ];
+  } else if (section === "settings") {
+    content = [editor("settings", configuration.schema.settings, configuration.settings, true)];
+  } else if (section === "state") {
+    content = await tables();
+  } else if (section === "costs") {
+    content = await costs();
+  } else {
+    throw new Error("Unknown admin page.");
+  }
   return [
     el("div", { class: "admin-head" },
-      el("div", {}, el("h2", {}, "Administration"), el("p", { class: "muted" },
+      el("div", {}, el("h2", {}, "Administration · " + section[0].toUpperCase() + section.slice(1)), el("p", { class: "muted" },
         "Signed in as " + state.admin.username + ". Config changes apply to future runs; active work is protected.")),
       el("button", { type: "button", onclick: async () => {
         await request("/api/admin/logout", {});
         state.admin = { authenticated: false, csrf: "", username: "" };
         render();
       } }, "Sign out")),
-    el("h2", {}, "Accounts"),
-    editor("account", configuration.schema.account, ACCOUNT_DEFAULT, false),
-    ...configuration.accounts.map((item) => editor("account", configuration.schema.account, item, true)),
-    el("h2", {}, "Creators"),
-    editor("creator", configuration.schema.creator, CREATOR_DEFAULT, false),
-    ...configuration.creators.map((item) => editor("creator", configuration.schema.creator, item, true)),
-    el("h2", {}, "Account / creator flows"),
-    el("p", { class: "muted" }, "One pipeline belongs to each account + creator pair. Platform quotas, dates, enablement, and its candidate cache are stored together."),
-    editor("flow", configuration.schema.flow, FLOW_DEFAULT, false),
-    ...configuration.flows.map((item) => editor("flow", configuration.schema.flow, item, true)),
+    ...content,
     el("p", { class: "muted" }, "Every successful change is written to clipper.admin_audit."),
   ];
 }
 
-const VIEWS = { overview, runs, costs, clips, state: tables, admin: adminView };
+const VIEWS = {
+  overview, runs, clips,
+  admin: () => adminView("accounts"),
+  "admin/accounts": () => adminView("accounts"),
+  "admin/creators": () => adminView("creators"),
+  "admin/flows": () => adminView("flows"),
+  "admin/state": () => adminView("state"),
+  "admin/costs": () => adminView("costs"),
+  "admin/settings": () => adminView("settings"),
+};
 let generation = 0;
 
 async function render() {
   const name = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : "overview";
   for (const anchor of document.querySelectorAll("#nav a")) anchor.classList.toggle("active", anchor.hash === "#" + name);
+  document.querySelector(".admin-menu").classList.toggle("active", name.startsWith("admin"));
+  if (location.hash.startsWith("#admin/")) document.querySelector(".admin-menu").open = false;
   const mine = ++generation;
   try {
     const content = await VIEWS[name]();
     if (mine !== generation) return;
     const scroll = window.scrollY;
-    view.replaceChildren(...content);
+    view.replaceChildren(...content.filter(Boolean));
     window.scrollTo(0, scroll);
     document.getElementById("updated").textContent = "Updated " + when(Date.now()) + " ET";
   } catch (error) {
@@ -473,4 +495,11 @@ setInterval(() => {
   const busy = document.getElementById("detail").open || ["INPUT", "SELECT"].includes(document.activeElement.tagName);
   if (!document.hidden && !busy) render();
 }, 60000);
-render();
+(async () => {
+  try {
+    await loadAdminSession();
+  } catch {
+    state.admin = { authenticated: false, csrf: "", username: "" };
+  }
+  render();
+})();

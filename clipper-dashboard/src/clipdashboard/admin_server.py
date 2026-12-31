@@ -182,6 +182,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/admin/account": admin.save_account,
                 "/api/admin/creator": admin.save_creator,
                 "/api/admin/flow": admin.save_flow,
+                "/api/admin/settings": admin.save_settings,
             }.get(url.path)
             if save is None:
                 self.reply(HTTPStatus.NOT_FOUND, b'{"error":"Not found."}')

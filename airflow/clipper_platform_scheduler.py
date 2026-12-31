@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import logging
 from pathlib import Path
@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 for app in ("clipper-common", "clipper-scheduler", "clipper-publisher", "clipper-sourcer"):
     sys.path.insert(0, str(REPO_ROOT / app / "src"))
 
-from clipper_platform_plan import build_platform_plan, persist_platform_plan
+from clipper_platform_plan import build_platform_plan, load_platform_plan, persist_platform_plan
 from clipper_platform_notifications import send_schedule_email
 from clipper_schedule_utils import selected_accounts
 from clipper_state import (
@@ -31,21 +31,11 @@ logger = logging.getLogger("clipper.airflow.platform_scheduler")
 STALE_RUN_AGE = timedelta(hours=2, minutes=30)
 
 
-def existing_plan(account_id: str, platform: str, local_day: object) -> dict | None:
+def existing_plan(account_id: str, platform: str, local_day: date) -> dict | None:
     connection = connect_state_db()
     try:
         with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT plan FROM clipper.platform_daily_plans "
-                "WHERE account_id = %s AND platform = %s AND local_date = %s",
-                (account_id, platform, local_day),
-            )
-            row = cursor.fetchone()
-            if row is None:
-                return None
-            if not isinstance(row[0], dict):
-                raise RuntimeError("Stored platform plan has an invalid shape.")
-            return row[0]
+            return load_platform_plan(cursor, account_id, platform, local_day)
     finally:
         connection.close()
 

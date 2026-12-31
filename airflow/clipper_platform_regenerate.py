@@ -8,6 +8,7 @@ import sys
 from zoneinfo import ZoneInfo
 
 from clipper_schedule_utils import account_configs, new_slots, selected_accounts
+from clipper_platform_plan import load_platform_plan, write_platform_plan
 from clipper_state import connect_state_db, lock_account_controls
 from clipscheduler.runner import ClipSchedulerRunner
 from common.run_store import ACTIVE_STAGES
@@ -28,8 +29,6 @@ def regenerate_platform(selector: str, platform: str, now: datetime) -> list[dic
                 schedule_end_hour=config.youtube_end_hour,
             )
 
-    from psycopg2.extras import Json
-
     connection = connect_state_db()
     try:
         with connection:
@@ -48,15 +47,10 @@ def regenerate_platform(selector: str, platform: str, now: datetime) -> list[dic
                     config = configs[account]
                     local_now = now.astimezone(ZoneInfo(config.timezone_name))
                     day = local_now.date()
-                    cursor.execute(
-                        "SELECT plan FROM clipper.platform_daily_plans "
-                        "WHERE account_id=%s AND platform=%s AND local_date=%s FOR UPDATE",
-                        (account, platform, day),
-                    )
-                    row = cursor.fetchone()
-                    if row is None or not isinstance(row[0], dict):
+                    loaded = load_platform_plan(cursor, account, platform, day)
+                    if loaded is None:
                         raise RuntimeError(f"No valid {platform} plan exists today for {account}.")
-                    plan = deepcopy(row[0])
+                    plan = deepcopy(loaded)
                     slots = plan.get("slots")
                     if (plan.get("account_id") != account or plan.get("platform") != platform
                             or plan.get("day") != day.isoformat() or not isinstance(slots, list)):
@@ -88,11 +82,7 @@ def regenerate_platform(selector: str, platform: str, now: datetime) -> list[dic
                         )
                         if cursor.rowcount != 1:
                             raise RuntimeError(f"Slot {key} changed while regenerating.")
-                    cursor.execute(
-                        "UPDATE clipper.platform_daily_plans SET plan=%s "
-                        "WHERE account_id=%s AND platform=%s AND local_date=%s",
-                        (Json(plan), account, platform, day),
-                    )
+                    write_platform_plan(cursor, plan)
                     results.append({"account_id": account, "platform": platform, "date": day.isoformat(),
                                     "slots": [when.isoformat() for when in times]})
                 return results

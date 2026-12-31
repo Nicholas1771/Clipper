@@ -21,6 +21,8 @@ deployment_guard() {
 
 deployment_guard pause
 
+/var/lib/airflow/venv/bin/python "$repo_root/airflow/bootstrap_credential_key.py"
+
 for schema_file in "$repo_root"/airflow/sql/*.sql; do
   sudo cat "$schema_file" | sudo -u postgres psql -v ON_ERROR_STOP=1 -d clipper_state
 done
@@ -55,7 +57,7 @@ install -m 0644 "$repo_root/airflow/clipper_pipeline_setup.py" "$staging_dir/cli
 install -m 0644 "$repo_root/airflow/clipper_platform_accounts.py" "$staging_dir/clipper_platform_accounts.py"
 common_modules=(__init__.py alerts.py alert_subjects.py db.py job.py settings.py
   reporting_store.py candidate_store.py run_store.py
-  credential_store.py reporting.py gemini_usage.py platforms.py
+  credential_store.py credential_crypto.py reporting.py gemini_usage.py platforms.py
   creators.py cost_reports.py)
 install -d -m 0755 "$staging_dir/common"
 for common_module in "${common_modules[@]}"; do

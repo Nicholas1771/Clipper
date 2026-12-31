@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 import json
+import math
 import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -25,6 +26,19 @@ CREATOR_FIELDS = (
 FLOW_FIELDS = (
     "account_id", "creator_id", "instagram_posts_per_day", "youtube_posts_per_day",
     "instagram_enabled", "youtube_enabled", "instagram_start_date", "youtube_start_date",
+)
+APP_SETTINGS_FIELDS = (
+    "environment", "source_attempts_per_slot", "allow_download_bypass",
+    "gemini_model", "watermark_model", "kick_placement_model", "context_model",
+    "gemini_timeout_seconds", "title_prefix", "source_contrast", "source_sharpness",
+    "watermark_top_y", "watermark_bottom_y", "watermark_opacity", "watermark_size",
+    "watermark_font_file", "watermark_font_name", "kick_overlay_top_y", "kick_overlay_bottom_y",
+    "trim_start_seconds", "trim_end_seconds", "audio_pitch_scale", "ready_stability_seconds",
+    "facebook_app_id", "youtube_client_id", "instagram_insights_api_version", "post_view_threshold",
+    "media_base_url", "r2_account_id", "r2_bucket_name", "r2_public_base_url", "r2_key_prefix",
+    "s3_bucket_name", "s3_region", "s3_public_base_url", "s3_key_prefix",
+    "alert_email_enabled", "alert_email_smtp_host", "alert_email_smtp_port", "alert_email_use_tls",
+    "alert_email_from", "alert_email_to", "alert_email_timeout_seconds",
 )
 ACCOUNT_REQUIRED = (
     "account_id", "status", "source_youtube_from_instagram_ranked", "youtube_privacy_status",
@@ -84,6 +98,51 @@ SCHEMA = {
         "youtube_enabled": "boolean",
         "instagram_start_date": "date?",
         "youtube_start_date": "date?",
+    },
+    "settings": {
+        "environment": {"type": "choice", "choices": ["PROD", "LOCAL"]},
+        "source_attempts_per_slot": "integer",
+        "allow_download_bypass": "boolean",
+        "gemini_model": "text",
+        "watermark_model": "text",
+        "kick_placement_model": "text",
+        "context_model": "text",
+        "gemini_timeout_seconds": "integer",
+        "title_prefix": "text",
+        "source_contrast": "number",
+        "source_sharpness": "number",
+        "watermark_top_y": "number",
+        "watermark_bottom_y": "number",
+        "watermark_opacity": "number",
+        "watermark_size": "number",
+        "watermark_font_file": "text?",
+        "watermark_font_name": "text?",
+        "kick_overlay_top_y": "number",
+        "kick_overlay_bottom_y": "number",
+        "trim_start_seconds": "number",
+        "trim_end_seconds": "number",
+        "audio_pitch_scale": "number",
+        "ready_stability_seconds": "integer",
+        "facebook_app_id": "text?",
+        "youtube_client_id": "text?",
+        "instagram_insights_api_version": "text",
+        "post_view_threshold": "integer",
+        "media_base_url": "text?",
+        "r2_account_id": "text?",
+        "r2_bucket_name": "text?",
+        "r2_public_base_url": "text?",
+        "r2_key_prefix": "text",
+        "s3_bucket_name": "text?",
+        "s3_region": "text?",
+        "s3_public_base_url": "text?",
+        "s3_key_prefix": "text",
+        "alert_email_enabled": "boolean",
+        "alert_email_smtp_host": "text?",
+        "alert_email_smtp_port": "integer",
+        "alert_email_use_tls": "boolean",
+        "alert_email_from": "text?",
+        "alert_email_to": "text?",
+        "alert_email_timeout_seconds": "integer",
     },
 }
 
@@ -258,6 +317,63 @@ def flow_payload(payload: Any) -> dict[str, Any]:
     return normalized
 
 
+def settings_payload(payload: Any) -> dict[str, Any]:
+    payload = _required(payload, APP_SETTINGS_FIELDS, "settings")
+    missing = set(APP_SETTINGS_FIELDS) - set(payload)
+    if missing:
+        raise ValueError(f"Missing settings fields: {', '.join(sorted(missing))}.")
+    item = {field: payload[field] for field in APP_SETTINGS_FIELDS}
+    if item["environment"] not in ("PROD", "LOCAL"):
+        raise ValueError("environment must be PROD or LOCAL.")
+    boolean_fields = (
+        "allow_download_bypass", "alert_email_enabled", "alert_email_use_tls",
+    )
+    for field in boolean_fields:
+        item[field] = _boolean(item[field], field)
+    integer_ranges = {
+        "source_attempts_per_slot": (1, 1000),
+        "gemini_timeout_seconds": (1, 86400),
+        "ready_stability_seconds": (0, 3600),
+        "post_view_threshold": (0, 2**31 - 1),
+        "alert_email_smtp_port": (1, 65535),
+        "alert_email_timeout_seconds": (1, 3600),
+    }
+    for field, (low, high) in integer_ranges.items():
+        item[field] = _integer(item[field], field, low, high)
+    number_ranges = {
+        "source_contrast": (0, 3), "source_sharpness": (0, 5),
+        "watermark_top_y": (0, 1), "watermark_bottom_y": (0, 1),
+        "watermark_opacity": (0, 1), "watermark_size": (0, 1),
+        "kick_overlay_top_y": (0, 1), "kick_overlay_bottom_y": (0, 1),
+        "trim_start_seconds": (0, 3600), "trim_end_seconds": (0, 3600),
+        "audio_pitch_scale": (0.5, 2),
+    }
+    for field, (low, high) in number_ranges.items():
+        item[field] = _number(item[field], field, low, high)
+        if not math.isfinite(item[field]):
+            raise ValueError(f"{field} must be finite.")
+    nullable = {
+        "facebook_app_id", "youtube_client_id", "media_base_url", "r2_account_id",
+        "r2_bucket_name", "r2_public_base_url", "s3_bucket_name", "s3_region",
+        "s3_public_base_url", "alert_email_smtp_host", "alert_email_from", "alert_email_to",
+        "watermark_font_file", "watermark_font_name",
+    }
+    for field in APP_SETTINGS_FIELDS:
+        if field in boolean_fields or field in integer_ranges or field in number_ranges:
+            continue
+        if field == "environment":
+            continue
+        text = item[field]
+        if field in nullable and text in (None, ""):
+            if field in ("watermark_font_file", "watermark_font_name"):
+                item[field] = None
+            else:
+                item[field] = ""
+        elif not isinstance(text, str):
+            raise ValueError(f"{field} must be text.")
+    return item
+
+
 def _audit(cursor: Any, username: str, action: str, before: Any, after: dict[str, Any]) -> None:
     dumps = lambda value: json.dumps(value, default=lambda item: item.isoformat())
     cursor.execute(
@@ -282,12 +398,22 @@ def config(cursor: Any) -> dict[str, Any]:
         cursor, f"SELECT {', '.join(FLOW_FIELDS)} FROM clipper.account_creator_flow "
         "ORDER BY account_id, creator_id",
     )
-    return {"accounts": accounts, "creators": creators, "flows": flows, "schema": SCHEMA}
+    settings = data.rows(cursor, f"SELECT {', '.join(APP_SETTINGS_FIELDS)} FROM clipper.app_settings WHERE id")
+    if len(settings) != 1:
+        raise RuntimeError("clipper.app_settings must contain exactly one row.")
+    return {
+        "accounts": accounts, "creators": creators, "flows": flows, "settings": settings[0],
+        "schema": SCHEMA,
+    }
 
 
 def save_account(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
     item = account_payload(payload)
-    cursor.execute("SELECT row_to_json(a) FROM clipper.account a WHERE account_id = %s", (item["account_id"],))
+    cursor.execute(
+        f"SELECT row_to_json(a) FROM (SELECT {', '.join(ACCOUNT_FIELDS)} "
+        "FROM clipper.account WHERE account_id = %s) a",
+        (item["account_id"],),
+    )
     before_row = cursor.fetchone()
     before = before_row[0] if before_row else None
     if before is not None:
@@ -404,4 +530,31 @@ def save_flow(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
     )
     after = dict(zip(FLOW_FIELDS, cursor.fetchone()))
     _audit(cursor, username, "save_flow", before, after)
+    return after
+
+
+def save_settings(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
+    item = settings_payload(payload)
+    cursor.execute(f"SELECT row_to_json(s) FROM clipper.app_settings s WHERE id")
+    before_row = cursor.fetchone()
+    before = before_row[0] if before_row else None
+    if before is None:
+        raise RuntimeError("clipper.app_settings must contain exactly one row.")
+    cursor.execute(
+        "SELECT run_id FROM clipper.clip "
+        "WHERE stage IN ('source', 'ai', 'editor', 'publisher', 'publishing') LIMIT 1",
+    )
+    active = cursor.fetchone()
+    if active:
+        raise ValueError(f"Cannot edit app settings while {active[0]} is active.")
+    assignments = ", ".join(f"{field} = %s" for field in APP_SETTINGS_FIELDS)
+    cursor.execute(
+        f"UPDATE clipper.app_settings SET {assignments} WHERE id",
+        tuple(item[field] for field in APP_SETTINGS_FIELDS),
+    )
+    if cursor.rowcount != 1:
+        raise RuntimeError("The app settings row changed while it was being updated.")
+    cursor.execute(f"SELECT {', '.join(APP_SETTINGS_FIELDS)} FROM clipper.app_settings WHERE id")
+    after = dict(zip(APP_SETTINGS_FIELDS, cursor.fetchone()))
+    _audit(cursor, username, "save_settings", before, after)
     return after

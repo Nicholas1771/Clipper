@@ -11,6 +11,113 @@ from clipscheduler.runner import ClipSchedulerRunner
 from clipper_state import ACCOUNT_ID_PATTERN, connect_state_db, lock_account_controls
 
 
+def _plan_column(platform: str) -> str:
+    if platform not in {"instagram", "youtube"}:
+        raise ValueError("Invalid platform.")
+    return f"{platform}_plan"
+
+
+def load_platform_plan(cursor: Any, account: str, platform: str, day: date) -> dict[str, Any] | None:
+    column = _plan_column(platform)
+    cursor.execute(
+        f"SELECT creator_id, {column} FROM clipper.account_creator_flow "
+        "WHERE account_id = %s ORDER BY creator_id",
+        (account,),
+    )
+    rows = cursor.fetchall()
+    matching = []
+    for creator_id, value in rows:
+        if not isinstance(value, dict):
+            continue
+        if value.get("account_id") != account or value.get("platform") != platform:
+            continue
+        if value.get("day") != day.isoformat() or not isinstance(value.get("slots"), list):
+            continue
+        if any(not isinstance(slot, dict) or slot.get("creator_id") != creator_id for slot in value["slots"]):
+            raise RuntimeError(f"Stored {platform} plan for {account}/{creator_id} is invalid.")
+        matching.append(value)
+    if not matching:
+        return None
+    timezones = {item.get("timezone") for item in matching}
+    if len(timezones) != 1:
+        raise RuntimeError(f"Stored {platform} plans for {account} have different timezones.")
+    slots = [slot for item in matching for slot in item["slots"]]
+    slots.sort(key=lambda slot: str(slot["slot_key"]))
+    return {
+        "account_id": account,
+        "platform": platform,
+        "day": day.isoformat(),
+        "timezone": next(iter(timezones)),
+        "slots": slots,
+    }
+
+
+def write_platform_plan(cursor: Any, plan: dict[str, Any]) -> None:
+    account = plan["account_id"]
+    platform = plan["platform"]
+    column = _plan_column(platform)
+    from psycopg2.extras import Json
+
+    cursor.execute(
+        "SELECT creator_id FROM clipper.account_creator_flow WHERE account_id = %s ORDER BY creator_id",
+        (account,),
+    )
+    creators = [row[0] for row in cursor.fetchall()]
+    if not creators:
+        raise RuntimeError(f"Account {account} has no creator flows.")
+    creator_set = set(creators)
+    slots_by_creator = {creator: [] for creator in creators}
+    for slot in plan["slots"]:
+        creator = slot["creator_id"]
+        if creator not in creator_set:
+            raise RuntimeError(f"Plan slot {slot['slot_key']} has no flow for creator {creator}.")
+        slots_by_creator[creator].append(slot)
+    for creator in creators:
+        flow_plan = {
+            "account_id": account,
+            "platform": platform,
+            "day": plan["day"],
+            "timezone": plan["timezone"],
+            "slots": slots_by_creator[creator],
+        }
+        cursor.execute(
+            f"UPDATE clipper.account_creator_flow SET {column} = %s, updated_at = now() "
+            "WHERE account_id = %s AND creator_id = %s",
+            (Json(flow_plan), account, creator),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError(f"Flow {account}/{creator} changed while saving the plan.")
+
+
+def _replay_assignments(slots: list[datetime], config: AppConfig, rng: random.Random) -> list[tuple[datetime, str, str]]:
+    if not slots:
+        return []
+    eligible = [
+        (creator.name, creator.display_name, creator.youtube_posts_per_day)
+        for creator in config.creators if creator.youtube_posts_per_day > 0
+    ]
+    if not eligible:
+        raise RuntimeError("Ranked YouTube plans require a creator with a positive YouTube quota.")
+    total = sum(weight for _, _, weight in eligible)
+    counts = []
+    for creator_id, creator_name, quota in eligible:
+        raw = len(slots) * quota / total
+        counts.append([creator_id, creator_name, int(raw), raw - int(raw)])
+    remaining = len(slots) - sum(item[2] for item in counts)
+    order = list(range(len(counts)))
+    rng.shuffle(order)
+    order.sort(key=lambda index: counts[index][3], reverse=True)
+    for index in order[:remaining]:
+        counts[index][2] += 1
+    assigned = [
+        (creator_id, creator_name)
+        for creator_id, creator_name, count, _ in counts
+        for _ in range(count)
+    ]
+    rng.shuffle(assigned)
+    return [(slot, creator_id, creator_name) for slot, (creator_id, creator_name) in zip(slots, assigned)]
+
+
 def build_platform_plan(
     account_id: str,
     platform: str,
@@ -32,7 +139,7 @@ def build_platform_plan(
     replay = platform == "youtube" and config.youtube_selection_mode == "instagram_top"
     if replay:
         slots = ClipSchedulerRunner(config, rng=generator)._generate_youtube_slots(local_now)
-        assignments = [(slot, "", "") for slot in slots]
+        assignments = _replay_assignments(slots, config, generator)
     else:
         creators = tuple(
             replace(
@@ -109,10 +216,9 @@ def persist_platform_plan(plan: dict[str, Any]) -> dict[str, Any]:
         slot_at = datetime.fromisoformat(slot["slot_at"])
         if slot_at.tzinfo is None or slot_at.utcoffset() is None or slot_at.astimezone(tz).date() != day:
             raise ValueError("Slot timestamp must be timezone aware and within the plan's local day.")
-        if not isinstance(slot.get("creator_id"), str) or not isinstance(slot.get("creator_name"), str):
+        if (not isinstance(slot.get("creator_id"), str) or not slot["creator_id"]
+                or not isinstance(slot.get("creator_name"), str)):
             raise ValueError("Invalid creator assignment.")
-
-    from psycopg2.extras import Json
 
     connection = connect_state_db()
     try:
@@ -131,29 +237,10 @@ def persist_platform_plan(plan: dict[str, Any]) -> dict[str, Any]:
                     raise RuntimeError(
                         f"A non-platform run already exists for {account} on {day}; reconcile it before planning."
                     )
-                cursor.execute(
-                    "INSERT INTO clipper.platform_daily_plans "
-                    "(account_id, platform, local_date, timezone_name, plan) "
-                    "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
-                    (account, platform, day, plan["timezone"], Json(plan)),
-                )
-                inserted = cursor.rowcount == 1
-                cursor.execute(
-                    "SELECT plan FROM clipper.platform_daily_plans "
-                    "WHERE account_id = %s AND platform = %s AND local_date = %s FOR UPDATE",
-                    (account, platform, day),
-                )
-                row = cursor.fetchone()
-                if row is None or not isinstance(row[0], dict):
-                    raise RuntimeError("The platform plan could not be persisted.")
-                persisted = row[0]
-                if not inserted:
-                    if (persisted.get("account_id") != account or persisted.get("platform") != platform
-                            or persisted.get("day") != day.isoformat() or not isinstance(persisted.get("slots"), list)):
-                        raise RuntimeError("The existing platform plan has an invalid identity or shape.")
-                    return persisted
-                if persisted != plan:
-                    raise RuntimeError("The saved platform plan does not match the inserted plan.")
+                existing = load_platform_plan(cursor, account, platform, day)
+                if existing is not None:
+                    return existing
+                write_platform_plan(cursor, plan)
                 for slot in slots:
                     cursor.execute(
                         "INSERT INTO clipper.clip "
@@ -181,6 +268,6 @@ def persist_platform_plan(plan: dict[str, Any]) -> dict[str, Any]:
                         )
                         if existing != expected:
                             raise RuntimeError(f"Existing run {slot['run_id']} conflicts with the platform plan.")
-                return persisted
+                return plan
     finally:
         connection.close()

@@ -1,4 +1,4 @@
--- Read-only access for the public dashboard. Never grant credential_state or app_settings
+-- Read-only access for the public dashboard. Never grant secret account columns or app_settings
 -- (host settings include the alert email addresses).
 DO $$
 BEGIN
@@ -55,21 +55,29 @@ SELECT p.account_id, p.creator, p.occurred_at::timestamptz AS occurred_at, p.act
 FROM priced p LEFT JOIN averages a USING (actual_model, stage);
 
 GRANT USAGE ON SCHEMA clipper TO clipperweb;
+REVOKE SELECT ON clipper.account FROM clipperweb;
 -- Listed one by one so that a new table is never published by accident.
 GRANT SELECT ON
-    clipper.account, clipper.creator, clipper.clip,
+    clipper.creator, clipper.clip,
     clipper.account_creator_flow,
-    clipper.platform_daily_plans,
     clipper.reporting_apify, clipper.reporting_gemini,
     clipper.retention_policies,
     clipper.ai_costs
 TO clipperweb;
+GRANT SELECT (account_id, status, instagram_account_name, youtube_account_name)
+    ON clipper.account TO clipperweb;
 
 GRANT USAGE ON SCHEMA clipper TO clipperadmin;
 GRANT SELECT ON ALL TABLES IN SCHEMA clipper TO clipperadmin;
-GRANT INSERT, UPDATE ON
-    clipper.account, clipper.creator, clipper.account_creator_flow
-TO clipperadmin;
+GRANT INSERT, UPDATE ON clipper.creator, clipper.account_creator_flow TO clipperadmin;
+GRANT INSERT, UPDATE (
+    account_id, instagram_account_name, youtube_account_name, status,
+    source_youtube_from_instagram_ranked, instagram_user_id, instagram_caption_file,
+    instagram_cover_image, caption_prefix, youtube_privacy_status, youtube_category_id,
+    timezone, instagram_start_hour, instagram_end_hour, youtube_start_hour, youtube_end_hour,
+    min_gap_minutes, queue_dir, s3_key_prefix, platform_start_date
+) ON clipper.account TO clipperadmin;
 GRANT UPDATE (stage, error, updated_at) ON clipper.clip TO clipperadmin;
+GRANT UPDATE ON clipper.app_settings TO clipperadmin;
 GRANT INSERT ON clipper.admin_audit TO clipperadmin;
 GRANT USAGE ON SEQUENCE clipper.admin_audit_id_seq TO clipperadmin;

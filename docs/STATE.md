@@ -82,7 +82,7 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | `kick_branding_path` | `text?` | Overlay under `clipper-editor/overlays/kick`; null adds none |
 | `create_datetime_utc` | `timestamp` | Added time, UTC |
 
-**`account_creator_flow`**: one pipeline state row per account and creator. Key: `account_id`, `creator_id`. It stores both platform quotas, `instagram_enabled` / `youtube_enabled`, their local `*_start_date`, and the candidate cache. Disabling one platform skips its future unclaimed `pending` or `queued` runs; a working run cannot be disabled.
+**`account_creator_flow`**: one pipeline state row per account and creator. Key: `account_id`, `creator_id`. It stores both platform quotas, `instagram_enabled` / `youtube_enabled`, their local `*_start_date`, the candidate cache, and `instagram_plan` / `youtube_plan`. The plan fields contain only the current per-creator slot slice and are overwritten when a new day's plan is built; `clip` retains history. Disabling one platform skips its future unclaimed `pending` or `queued` runs; a working run cannot be disabled.
 
 ## Host settings
 
@@ -97,15 +97,14 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | Publishing | `ready_stability_seconds`, `facebook_app_id`, `youtube_client_id`, `instagram_insights_api_version`, `post_view_threshold`, `media_base_url`, `r2_*`, `s3_*` |
 | Email | `alert_email_enabled`, `alert_email_smtp_host`, `alert_email_smtp_port`, `alert_email_use_tls`, `alert_email_from`, `alert_email_to`, `alert_email_timeout_seconds` |
 
-**`credential_state`**: platform tokens. Key: `account_id`; `instagram_access_token`, `instagram_token_type`, `instagram_page_id`, `instagram_token_expires_at`, `instagram_token_source`, `instagram_updated_at`, `youtube_refresh_token`, `youtube_updated_at`. Never put these in logs or documentation.
+**Account credentials** are typed columns on `account`: `instagram_access_token`, `instagram_token_type`, `instagram_page_id`, `instagram_token_expires_at`, `instagram_token_source`, `instagram_updated_at`, `youtube_refresh_token`, `youtube_updated_at`. Token values are AES-GCM ciphertext with a `v1:` prefix; the 32-byte key is in SSM. Metadata remains typed and public dashboard access to the account table is limited to its four display/status columns.
 
 ## Runs and publishing
 
 | Table | Key | Contents |
 |---|---|---|
 | `clip` | `id`; one non-rejected row per `run_id` and per `(account_id, local_date, slot_key)` | Every [run](PIPELINE.md#runs) and every rejected source clip: `slot_at`, `kind`, `platform`, `stage`, `rejection_reason`, `creator_id`, `creator_name`, `queue_run_dir`, `source_clip_id`, `source_url`, `source_account_name`, `source_clip_view_count`, `source_likes`, `source_shares`, `source_comments`, `source_saves`, `source_clip_age_hours`, `viral_score`, `post_id`, `post_url`, `published_at`, `post_view_count`, `post_views_checked_at`, `error`, `execution_owner` |
-| `account_creator_flow` | `account_id`, `creator_id` | Account/creator pipeline quotas, enablement, start dates and candidate cache |
-| `platform_daily_plans` | `account_id`, `platform`, `local_date` | `timezone_name`, `plan` |
+| `account_creator_flow` | `account_id`, `creator_id` | Account/creator pipeline quotas, enablement, start dates, candidate cache and current per-platform plan slices |
 | `admin_audit` | `id` | Admin-only before/after record for account, creator and flow changes |
 
 Run queries use `clip WHERE stage <> 'rejected'`; there is no duplicate `run` view. A source clip is on at most one sourced run per account. Removing a creator flow removes its candidate cache, not clip history.

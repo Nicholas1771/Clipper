@@ -4,12 +4,11 @@ A public, read-only dashboard is served at `https://<host>/`. The Admin tab has 
 
 | Page | Shows |
 |---|---|
-| Overview | Posts and cost for today, week, month and year; upcoming posts, recent failures, accounts and candidate caches |
+| Overview | Posts and cost for today, week, month and year; upcoming posts, recent failures, accounts and flow caches |
 | Runs | Every run (`clip` without rejected rows) except slots still ahead, by account, creator, platform and outcome |
 | Costs | Cost by account, creator, AI model and task |
 | Top clips | This month's posts above the view threshold, with links, as recorded by the 11 p.m. end-of-day report |
-| State | Every state table, with sorting, search and paging |
-| Admin | Add/edit accounts and global creators; configure one account/creator flow with both platform quotas and enablement; view an audit entry for every change |
+| Admin dropdown | Sign in to manage Accounts, Creators, Flows and App settings, or open full State and Costs |
 
 ## Figures
 
@@ -24,7 +23,7 @@ A public, read-only dashboard is served at `https://<host>/`. The Admin tab has 
 - Token and secret tables are not granted, and neither is `app_settings`, which holds the alert email addresses.
 - Values that look like tokens, keys or email addresses are replaced with `[hidden]`.
 - The service runs as its own user, cannot read `/home`, and has no network access beyond localhost. Caddy serves HTTPS on ports 80 and 443; both are CPU and memory limited so traffic cannot starve publishing.
-- The admin API is a different process and database role, bound only to `127.0.0.1:8051`. It can edit only `account`, `creator`, and `account_creator_flow`; it can read all state tables.
+- The admin API is a different process and database role, bound only to `127.0.0.1:8051`. It can edit typed `account`, `creator`, `account_creator_flow`, and `app_settings`; it can read all state tables. Account token columns are ciphertext, and the public role can read only the account's display/status columns.
 - Admin credentials are `dashboard-admin-username` and `dashboard-admin-password` SSM parameters. Sessions are random, HTTP-only, secure and expire after 8 hours. Every mutation requires a per-session CSRF token and is written to `admin_audit`.
 - Login attempts are limited in-process. Terminating/restarting the admin service clears sessions and the attempt counter.
 

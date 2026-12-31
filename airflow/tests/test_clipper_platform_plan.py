@@ -60,7 +60,7 @@ class PlatformPlanTests(unittest.TestCase):
         self.assertIn(len(plan["slots"]), (1, 2))
         self.assertTrue(all(slot["kind"] == "youtube_replay" for slot in plan["slots"]))
         self.assertTrue(all(slot["platform"] == "youtube" for slot in plan["slots"]))
-        self.assertTrue(all(not slot["creator_id"] for slot in plan["slots"]))
+        self.assertTrue(all(slot["creator_id"] in {"first", "second"} for slot in plan["slots"]))
 
     def test_rejects_bad_inputs(self):
         for account, platform, now in (
@@ -76,15 +76,18 @@ class PlatformPlanTests(unittest.TestCase):
         plan = build_platform_plan("sample", "youtube", self.config, self.now, rng=random.Random(3))
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.side_effect = [None, (plan,)]
+        cursor.fetchone.return_value = None
         cursor.rowcount = 1
         extras = types.ModuleType("psycopg2.extras")
         extras.Json = lambda value: value
         psycopg = types.ModuleType("psycopg2")
         psycopg.extras = extras
         with patch.dict(sys.modules, {"psycopg2": psycopg, "psycopg2.extras": extras}), \
-             patch.object(clipper_platform_plan, "connect_state_db", return_value=connection):
+             patch.object(clipper_platform_plan, "connect_state_db", return_value=connection), \
+             patch.object(clipper_platform_plan, "load_platform_plan", return_value=None), \
+             patch.object(clipper_platform_plan, "write_platform_plan") as write:
             self.assertEqual(plan, persist_platform_plan(plan))
+        write.assert_called_once()
         inserts = [call for call in cursor.execute.call_args_list if call.args[0].startswith("INSERT INTO clipper.clip ")]
         self.assertEqual(2, len(inserts))
         self.assertTrue(all(call.args[1][6] == "youtube" for call in inserts))
@@ -93,14 +96,17 @@ class PlatformPlanTests(unittest.TestCase):
         plan = build_platform_plan("sample", "youtube", self.config, self.now, rng=random.Random(3))
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.side_effect = [None, (plan,), ("other-account",)]
-        type(cursor).rowcount = PropertyMock(side_effect=[1, 0])
+        cursor.fetchone.return_value = None
+        cursor.fetchone.side_effect = [None, ("other-account",)]
+        type(cursor).rowcount = PropertyMock(return_value=0)
         extras = types.ModuleType("psycopg2.extras")
         extras.Json = lambda value: value
         psycopg = types.ModuleType("psycopg2")
         psycopg.extras = extras
         with patch.dict(sys.modules, {"psycopg2": psycopg, "psycopg2.extras": extras}), \
-             patch.object(clipper_platform_plan, "connect_state_db", return_value=connection):
+             patch.object(clipper_platform_plan, "connect_state_db", return_value=connection), \
+             patch.object(clipper_platform_plan, "load_platform_plan", return_value=None), \
+             patch.object(clipper_platform_plan, "write_platform_plan"):
             with self.assertRaisesRegex(RuntimeError, "conflicts"):
                 persist_platform_plan(plan)
         self.assertIs(connection.__exit__.call_args.args[0], RuntimeError)
@@ -110,14 +116,14 @@ class PlatformPlanTests(unittest.TestCase):
         existing = build_platform_plan("sample", "instagram", self.config, self.now, rng=random.Random(4))
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.side_effect = [None, (existing,)]
-        cursor.rowcount = 0
+        cursor.fetchone.return_value = None
         extras = types.ModuleType("psycopg2.extras")
         extras.Json = lambda value: value
         psycopg = types.ModuleType("psycopg2")
         psycopg.extras = extras
         with patch.dict(sys.modules, {"psycopg2": psycopg, "psycopg2.extras": extras}), \
-             patch.object(clipper_platform_plan, "connect_state_db", return_value=connection):
+             patch.object(clipper_platform_plan, "connect_state_db", return_value=connection), \
+             patch.object(clipper_platform_plan, "load_platform_plan", return_value=existing):
             self.assertEqual(existing, persist_platform_plan(requested))
         self.assertFalse(any(call.args[0].startswith("INSERT INTO clipper.clip ")
                              for call in cursor.execute.call_args_list))

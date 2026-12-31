@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from clipper_state import connect_state_db
 from common.settings import load_settings
+from common.credential_crypto import decrypt_token
 from clippublisher.youtube_replay import (
     TransientInsightsError,
     UnavailableInsightsError,
@@ -70,10 +71,13 @@ def load_posts(accounts: list[str], cutoff: datetime) -> tuple[dict[str, Post], 
                 in cursor.fetchall()
             ]
             cursor.execute(
-                "SELECT account_id, instagram_access_token FROM clipper.credential_state WHERE account_id = ANY(%s)",
+                "SELECT account_id, instagram_access_token FROM clipper.account WHERE account_id = ANY(%s)",
                 (accounts,),
             )
-            tokens = {account: (token or "").strip() for account, token in cursor.fetchall()}
+            tokens = {
+                account: decrypt_token(account, "instagram_access_token", token).strip()
+                for account, token in cursor.fetchall() if token
+            }
     finally:
         connection.close()
     return discover_posts(published, cutoff), tokens

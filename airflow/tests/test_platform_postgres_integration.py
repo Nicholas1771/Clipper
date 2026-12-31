@@ -94,6 +94,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
         self.assertEqual("pending", clipper_state.get_clip_run(instagram["slots"][0]["run_id"])["stage"])
 
         self.account = "test" + uuid.uuid4().hex[:12]
+        self.register_account()
         planning.persist_platform_plan(self.plan("youtube", 5))
         self.assertEqual(0, clipper_state.fail_unprepared_youtube_slots(self.account, "preparation failed"))
 
@@ -190,7 +191,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
         clipper_state.update_clip_run(posted, stage="published")
         plan = self.plan("youtube", 1)
         first = plan["slots"][0]
-        first.update(kind="youtube_replay", creator_id="", creator_name="")
+        first.update(kind="youtube_replay")
         second = dict(first, run_id=f"{self.account}-{day:%Y%m%d}-youtube-001", slot_key="youtube-001",
                       slot_at=(self.now + timedelta(minutes=30)).isoformat())
         plan["slots"].append(second)

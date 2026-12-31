@@ -14,6 +14,22 @@ header {
 nav { display: flex; gap: 4px; flex-wrap: wrap; }
 nav a { color: var(--muted); text-decoration: none; padding: 6px 12px; border-radius: 8px; }
 nav a.active, nav a:hover { color: var(--text); background: var(--panel); }
+.admin-menu { position: relative; }
+.admin-menu summary {
+  color: var(--muted); list-style: none; cursor: pointer; padding: 6px 12px;
+  border-radius: 8px; user-select: none;
+}
+.admin-menu summary::-webkit-details-marker { display: none; }
+.admin-menu summary::after { content: " ▾"; }
+.admin-menu[open] summary, .admin-menu.active summary, .admin-menu summary:hover {
+  color: var(--text); background: var(--panel);
+}
+.admin-links {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 4; min-width: 170px;
+  padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+  box-shadow: 0 12px 30px rgba(0,0,0,.35);
+}
+.admin-links a { display: block; white-space: nowrap; }
 .meta { margin-left: auto; color: var(--muted); display: flex; gap: 10px; align-items: center; }
 main { padding: 24px; max-width: 1400px; margin: 0 auto; }
 h2 { font-size: 15px; margin: 28px 0 10px; }

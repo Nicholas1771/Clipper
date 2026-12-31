@@ -336,16 +336,36 @@ class YouTubeReplay:
         quota = self.config.youtube_posts_per_day
         if not math.isfinite(quota) or quota <= 0:
             raise ValueError("YouTube replay slots require a positive, finite daily quota.")
-        picks = self._rank(
-            local_now, min(len(open_runs), math.ceil(quota)),
-            skip_ids={run["source_clip_id"] for run in runs if run["source_clip_id"]}, notify_rejections=True,
-        )
-        if picks is None:
-            return False
-        run_store.assign_replay_clips({
-            run["run_id"]: picks[index] if index < len(picks) else None for index, run in enumerate(open_runs)
-        })
-        logger.info("YouTube replay: %s of %s slot(s) on %s have a clip.", len(picks), len(open_runs), today)
+        if any(not run["creator_id"] for run in open_runs):
+            picks = self._rank(
+                local_now, min(len(open_runs), math.ceil(quota)),
+                skip_ids={run["source_clip_id"] for run in runs if run["source_clip_id"]},
+                notify_rejections=True,
+            )
+            if picks is None:
+                return False
+            assignments = {
+                run["run_id"]: picks[index] if index < len(picks) else None
+                for index, run in enumerate(open_runs)
+            }
+            run_store.assign_replay_clips(assignments)
+            logger.info("YouTube replay: %s of %s slot(s) on %s have a clip.", len(picks), len(open_runs), today)
+            return True
+        used = {run["source_clip_id"] for run in runs if run["source_clip_id"]}
+        assignments: dict[str, dict[str, Any] | None] = {}
+        for run in open_runs:
+            picks = self._rank(
+                local_now, 1, skip_ids=used, creator_id=run["creator_id"], notify_rejections=True,
+            )
+            if picks is None:
+                return False
+            pick = picks[0] if picks else None
+            assignments[run["run_id"]] = pick
+            if pick:
+                used.add(pick["clip_id"])
+        run_store.assign_replay_clips(assignments)
+        chosen = sum(pick is not None for pick in assignments.values())
+        logger.info("YouTube replay: %s of %s slot(s) on %s have a clip.", chosen, len(open_runs), today)
         return True
 
     def process_due(

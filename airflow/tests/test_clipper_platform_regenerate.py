@@ -24,7 +24,7 @@ class PlatformRegenerationTests(unittest.TestCase):
                 {"slot_key": "instagram-001", "creator_id": "two", "slot_at": self.now.isoformat()},
             ],
         }
-        self.cursor.fetchone.side_effect = [None, (self.plan,)]
+        self.cursor.fetchone.return_value = None
         self.cursor.fetchall.return_value = [
             ("instagram-000", self.now, "publish_uncertain", "clip"),
             ("instagram-001", self.now + timedelta(hours=1), "pending", "clip"),
@@ -41,13 +41,15 @@ class PlatformRegenerationTests(unittest.TestCase):
              patch.object(regen, "selected_accounts", return_value=["sample"]), \
              patch.object(regen, "account_configs", return_value={"sample": MagicMock(timezone_name="UTC")}), \
              patch.object(regen, "connect_state_db", return_value=self.connection), \
+             patch.object(regen, "load_platform_plan", return_value=self.plan), \
+             patch.object(regen, "write_platform_plan") as write, \
              patch.object(regen, "new_slots", return_value=[when]):
             result = regen.regenerate_platform("sample", "instagram", self.now)
         self.assertEqual([when.isoformat()], result[0]["slots"])
         updates = [call for call in self.cursor.execute.call_args_list if "UPDATE clipper.clip" in call.args[0]]
         self.assertEqual(1, len(updates))
         self.assertEqual("instagram-001", updates[0].args[1][3])
-        plan_update = self.cursor.execute.call_args.args[1][0]
+        plan_update = write.call_args.args[1]
         self.assertEqual("one", plan_update["slots"][0]["creator_id"])
         self.assertEqual("two", plan_update["slots"][1]["creator_id"])
         self.assertEqual(when.isoformat(), plan_update["slots"][1]["slot_at"])
@@ -60,7 +62,8 @@ class PlatformRegenerationTests(unittest.TestCase):
              patch.object(regen, "selected_accounts", return_value=["sample"]), \
              patch.object(regen, "account_configs", return_value={"sample": MagicMock()}), \
              patch.object(regen, "replace", return_value=MagicMock(timezone_name="UTC")), \
-             patch.object(regen, "connect_state_db", return_value=self.connection):
+             patch.object(regen, "connect_state_db", return_value=self.connection), \
+             patch.object(regen, "load_platform_plan", return_value=self.plan):
             with self.assertRaisesRegex(RuntimeError, "replay slots"):
                 regen.regenerate_platform("sample", "youtube", self.now)
         self.assertFalse(any("UPDATE clipper.clip" in call.args[0] for call in self.cursor.execute.call_args_list))

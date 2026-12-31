@@ -64,7 +64,7 @@ A folder is matched to its run by name, so archiving it does not break the link.
 
 ### Plans
 
-Each account gets one plan per platform per local day (`clipper.platform_daily_plans`), with one run per slot. The first scheduler tick of the day builds it. An existing plan is never rebuilt; use the regeneration DAG to move pending slots.
+Each creator flow stores its current slice of the account's Instagram and YouTube plans in `account_creator_flow.instagram_plan` / `youtube_plan`. The first scheduler tick of the day builds them, and a new day's plan overwrites the old slice. Every slot still becomes a `clip` row, which is the history; there is no separate plan table. Use the regeneration DAG to move today's pending slots.
 
 - The posting window is `instagram_start_hour`–`instagram_end_hour` or `youtube_start_hour`–`youtube_end_hour`, in `account.timezone`.
 - The number of slots is the sum of the creators' posts per day. A plan built mid-day is scaled to the part of the window left.
@@ -209,7 +209,7 @@ Everything is on the slot's run row (`kind = 'youtube_replay'`). Ranking writes 
 
 ## Platform credentials
 
-Instagram Page tokens and YouTube refresh tokens are in `clipper.credential_state`. On the host as `ubuntu`:
+Instagram Page tokens and YouTube refresh tokens are encrypted values on `clipper.account`. They are decrypted only inside the credential store; the SSM key is never written to PostgreSQL. On the host as `ubuntu`:
 
 ```bash
 /home/ubuntu/venv/bin/python clipper-publisher/set_credentials.py ACCOUNT instagram
