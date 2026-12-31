@@ -44,7 +44,7 @@ class PlatformRegenerationTests(unittest.TestCase):
              patch.object(regen, "new_slots", return_value=[when]):
             result = regen.regenerate_platform("sample", "instagram", self.now)
         self.assertEqual([when.isoformat()], result[0]["slots"])
-        updates = [call for call in self.cursor.execute.call_args_list if "UPDATE clipper.run" in call.args[0]]
+        updates = [call for call in self.cursor.execute.call_args_list if "UPDATE clipper.clip" in call.args[0]]
         self.assertEqual(1, len(updates))
         self.assertEqual("instagram-001", updates[0].args[1][3])
         plan_update = self.cursor.execute.call_args.args[1][0]
@@ -63,7 +63,7 @@ class PlatformRegenerationTests(unittest.TestCase):
              patch.object(regen, "connect_state_db", return_value=self.connection):
             with self.assertRaisesRegex(RuntimeError, "replay slots"):
                 regen.regenerate_platform("sample", "youtube", self.now)
-        self.assertFalse(any("UPDATE clipper.run" in call.args[0] for call in self.cursor.execute.call_args_list))
+        self.assertFalse(any("UPDATE clipper.clip" in call.args[0] for call in self.cursor.execute.call_args_list))
 
 
 if __name__ == "__main__":

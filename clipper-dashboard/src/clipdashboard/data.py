@@ -11,6 +11,11 @@ from clipdashboard.redact import SECRET_VALUE
 
 TZ = ZoneInfo("America/New_York")
 USD_TO_CAD = 1.4021
+FIXED_COSTS = ({
+    "item": "AWS server, disk, IP and snapshots",
+    "usd_per_day": 0.22,
+    "start_date": date(2026, 10, 10),
+},)
 PERIODS = ("today", "wtd", "mtd", "ytd")
 PAGE_SIZE = 100
 # Stored as text but must sort as numbers.
@@ -58,8 +63,9 @@ def runs(cursor: Any) -> list[dict[str, Any]]:
     only = {
         row["account_id"]: row["name"]
         for row in rows(cursor,
-                        "SELECT account_id, min(streamer_name) AS name FROM clipper.account_creator "
-                        "GROUP BY account_id HAVING count(*) = 1")
+                        "SELECT f.account_id, min(c.streamer_name) AS name "
+                        "FROM clipper.account_creator_flow f JOIN clipper.creator c USING (creator_id) "
+                        "GROUP BY f.account_id HAVING count(*) = 1")
     }
     for row in result:
         row["creator"] = row["creator"] or only.get(row["account"], "")
@@ -88,7 +94,7 @@ def costs(cursor: Any, now: datetime) -> dict[str, Any]:
                   "count(*) AS calls FROM clipper.ai_costs WHERE occurred_at >= %(ytd)s GROUP BY 1, 2", params)
 
     today = starts["today"]
-    fixed = rows(cursor, "SELECT item, usd_per_day, start_date FROM clipper.fixed_costs ORDER BY item")
+    fixed = list(FIXED_COSTS)
     hosting = {
         name: sum(float(row["usd_per_day"]) * USD_TO_CAD * hosting_days(today, starts[name], row["start_date"])
                   for row in fixed)
@@ -126,7 +132,9 @@ def overview(cursor: Any, now: datetime) -> dict[str, Any]:
                          "youtube_account_name AS youtube FROM clipper.account ORDER BY 1"),
         "caches": rows(cursor,
                        "SELECT account_id AS account, creator_id AS creator, "
-                       "jsonb_array_length(payload->'items') AS clips, updated_at FROM clipper.candidate_caches "
+                       "jsonb_array_length(candidate_cache->'items') AS clips, "
+                       "candidate_cache_updated_at AS updated_at FROM clipper.account_creator_flow "
+                       "WHERE candidate_cache IS NOT NULL "
                        "ORDER BY 1, 2"),
         "upcoming": rows(cursor,
                          "SELECT account_id AS account, creator_name AS creator, platform, "

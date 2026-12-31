@@ -18,10 +18,13 @@ ACCOUNT_FIELDS = (
     "youtube_end_hour", "min_gap_minutes", "queue_dir", "s3_key_prefix", "platform_start_date",
 )
 CREATOR_FIELDS = (
-    "account_id", "creator_id", "streamer_name", "streamer_hashtag", "instagram_posts_per_day",
-    "youtube_posts_per_day", "source_hashtags", "keyword_filter", "lookback_hours",
+    "creator_id", "streamer_name", "streamer_hashtag", "source_hashtags", "keyword_filter", "lookback_hours",
     "minimum_view_count", "download_video_files", "authorized_download_profiles",
     "require_source_kick_branding", "kick_branding_path",
+)
+FLOW_FIELDS = (
+    "account_id", "creator_id", "instagram_posts_per_day", "youtube_posts_per_day",
+    "instagram_enabled", "youtube_enabled", "instagram_start_date", "youtube_start_date",
 )
 ACCOUNT_REQUIRED = (
     "account_id", "status", "source_youtube_from_instagram_ranked", "youtube_privacy_status",
@@ -29,10 +32,10 @@ ACCOUNT_REQUIRED = (
     "youtube_start_hour", "youtube_end_hour", "min_gap_minutes",
 )
 CREATOR_REQUIRED = (
-    "account_id", "creator_id", "streamer_name", "streamer_hashtag", "instagram_posts_per_day",
-    "youtube_posts_per_day", "source_hashtags", "lookback_hours", "minimum_view_count",
+    "creator_id", "streamer_name", "streamer_hashtag", "source_hashtags", "lookback_hours", "minimum_view_count",
     "download_video_files", "require_source_kick_branding",
 )
+FLOW_REQUIRED = set(FLOW_FIELDS) - {"instagram_start_date", "youtube_start_date"}
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
 STATUSES = ("pending", "deploying", "active", "paused", "disabled", "failed")
 
@@ -60,12 +63,9 @@ SCHEMA = {
         "platform_start_date": "date?",
     },
     "creator": {
-        "account_id": "identifier",
         "creator_id": "identifier",
         "streamer_name": "text",
         "streamer_hashtag": "text",
-        "instagram_posts_per_day": "integer",
-        "youtube_posts_per_day": "number",
         "source_hashtags": "text[]",
         "keyword_filter": "text?",
         "lookback_hours": "integer",
@@ -74,6 +74,16 @@ SCHEMA = {
         "authorized_download_profiles": "text[]",
         "require_source_kick_branding": "boolean",
         "kick_branding_path": "text?",
+    },
+    "flow": {
+        "account_id": "identifier",
+        "creator_id": "identifier",
+        "instagram_posts_per_day": "integer",
+        "youtube_posts_per_day": "number",
+        "instagram_enabled": "boolean",
+        "youtube_enabled": "boolean",
+        "instagram_start_date": "date?",
+        "youtube_start_date": "date?",
     },
 }
 
@@ -194,16 +204,9 @@ def creator_payload(payload: Any) -> dict[str, Any]:
     if missing:
         raise ValueError(f"Missing creator fields: {', '.join(sorted(missing))}.")
     normalized = {field: payload.get(field) for field in CREATOR_FIELDS}
-    normalized["account_id"] = _identifier(normalized["account_id"], "account_id")
     normalized["creator_id"] = _identifier(normalized["creator_id"], "creator_id")
     normalized["streamer_name"] = _text(normalized["streamer_name"], "streamer_name")
     normalized["streamer_hashtag"] = _text(normalized["streamer_hashtag"], "streamer_hashtag")
-    normalized["instagram_posts_per_day"] = _integer(
-        normalized["instagram_posts_per_day"], "instagram_posts_per_day", 0, 100,
-    )
-    normalized["youtube_posts_per_day"] = _number(
-        normalized["youtube_posts_per_day"], "youtube_posts_per_day", 0, 100,
-    )
     normalized["source_hashtags"] = _array(normalized["source_hashtags"], "source_hashtags")
     if not normalized["source_hashtags"]:
         raise ValueError("source_hashtags cannot be empty.")
@@ -225,6 +228,36 @@ def creator_payload(payload: Any) -> dict[str, Any]:
     return normalized
 
 
+def flow_payload(payload: Any) -> dict[str, Any]:
+    payload = _required(payload, FLOW_FIELDS, "flow")
+    missing = FLOW_REQUIRED - set(payload)
+    if missing:
+        raise ValueError(f"Missing flow fields: {', '.join(sorted(missing))}.")
+    normalized = {field: payload.get(field) for field in FLOW_FIELDS}
+    normalized["account_id"] = _identifier(normalized["account_id"], "account_id")
+    normalized["creator_id"] = _identifier(normalized["creator_id"], "creator_id")
+    normalized["instagram_posts_per_day"] = _integer(
+        normalized["instagram_posts_per_day"], "instagram_posts_per_day", 0, 100,
+    )
+    normalized["youtube_posts_per_day"] = _number(
+        normalized["youtube_posts_per_day"], "youtube_posts_per_day", 0, 100,
+    )
+    normalized["instagram_enabled"] = _boolean(normalized["instagram_enabled"], "instagram_enabled")
+    normalized["youtube_enabled"] = _boolean(normalized["youtube_enabled"], "youtube_enabled")
+    for field in ("instagram_start_date", "youtube_start_date"):
+        value = normalized[field]
+        if value in (None, ""):
+            normalized[field] = None
+        elif isinstance(value, str):
+            try:
+                normalized[field] = date.fromisoformat(value)
+            except ValueError as error:
+                raise ValueError(f"{field} must be YYYY-MM-DD.") from error
+        elif not isinstance(value, date):
+            raise ValueError(f"{field} must be YYYY-MM-DD.")
+    return normalized
+
+
 def _audit(cursor: Any, username: str, action: str, before: Any, after: dict[str, Any]) -> None:
     dumps = lambda value: json.dumps(value, default=lambda item: item.isoformat())
     cursor.execute(
@@ -243,11 +276,11 @@ def config(cursor: Any) -> dict[str, Any]:
         cursor, f"SELECT {', '.join(ACCOUNT_FIELDS)} FROM clipper.account ORDER BY account_id",
     )
     creators = data.rows(
-        cursor, f"SELECT {', '.join(CREATOR_FIELDS)} FROM clipper.account_creator ORDER BY account_id, creator_id",
+        cursor, f"SELECT {', '.join(CREATOR_FIELDS)} FROM clipper.creator ORDER BY creator_id",
     )
     flows = data.rows(
-        cursor, "SELECT account_id, creator_id, platform, enabled, start_date, updated_at "
-        "FROM clipper.account_creator_flow ORDER BY account_id, creator_id, platform",
+        cursor, f"SELECT {', '.join(FLOW_FIELDS)} FROM clipper.account_creator_flow "
+        "ORDER BY account_id, creator_id",
     )
     return {"accounts": accounts, "creators": creators, "flows": flows, "schema": SCHEMA}
 
@@ -257,6 +290,15 @@ def save_account(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
     cursor.execute("SELECT row_to_json(a) FROM clipper.account a WHERE account_id = %s", (item["account_id"],))
     before_row = cursor.fetchone()
     before = before_row[0] if before_row else None
+    if before is not None:
+        cursor.execute(
+            "SELECT run_id FROM clipper.clip WHERE account_id = %s "
+            "AND stage IN ('source', 'ai', 'editor', 'publisher', 'publishing') LIMIT 1",
+            (item["account_id"],),
+        )
+        active = cursor.fetchone()
+        if active:
+            raise ValueError(f"Cannot edit the account while {active[0]} is active.")
     columns = ", ".join(ACCOUNT_FIELDS)
     placeholders = ", ".join(["%s"] * len(ACCOUNT_FIELDS))
     assignments = ", ".join(f"{field} = EXCLUDED.{field}" for field in ACCOUNT_FIELDS if field != "account_id")
@@ -278,37 +320,31 @@ def save_account(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
 def save_creator(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
     item = creator_payload(payload)
     cursor.execute(
-        "SELECT row_to_json(c) FROM clipper.account_creator c "
-        "WHERE account_id = %s AND creator_id = %s",
-        (item["account_id"], item["creator_id"]),
+        "SELECT row_to_json(c) FROM clipper.creator c WHERE creator_id = %s",
+        (item["creator_id"],),
     )
     before_row = cursor.fetchone()
     before = before_row[0] if before_row else None
+    if before is not None:
+        cursor.execute(
+            "SELECT run_id FROM clipper.clip WHERE creator_id = %s "
+            "AND stage IN ('source', 'ai', 'editor', 'publisher', 'publishing') LIMIT 1",
+            (item["creator_id"],),
+        )
+        active = cursor.fetchone()
+        if active:
+            raise ValueError(f"Cannot edit creator state while {active[0]} is active.")
     columns = ", ".join(CREATOR_FIELDS)
     placeholders = ", ".join(["%s"] * len(CREATOR_FIELDS))
-    assignments = ", ".join(
-        f"{field} = EXCLUDED.{field}" for field in CREATOR_FIELDS if field not in ("account_id", "creator_id")
-    )
+    assignments = ", ".join(f"{field} = EXCLUDED.{field}" for field in CREATOR_FIELDS if field != "creator_id")
     cursor.execute(
-        f"INSERT INTO clipper.account_creator ({columns}) VALUES ({placeholders}) "
-        f"ON CONFLICT (account_id, creator_id) DO UPDATE SET {assignments}",
+        f"INSERT INTO clipper.creator ({columns}) VALUES ({placeholders}) "
+        f"ON CONFLICT (creator_id) DO UPDATE SET {assignments}",
         tuple(item[field] for field in CREATOR_FIELDS),
     )
-    if before is None:
-        for platform, enabled in (
-            ("instagram", item["instagram_posts_per_day"] > 0),
-            ("youtube", item["youtube_posts_per_day"] > 0),
-        ):
-            cursor.execute(
-                "INSERT INTO clipper.account_creator_flow "
-                "(account_id, creator_id, platform, enabled) VALUES (%s, %s, %s, %s) "
-                "ON CONFLICT (account_id, creator_id, platform) DO NOTHING",
-                (item["account_id"], item["creator_id"], platform, enabled),
-            )
     cursor.execute(
-        f"SELECT {', '.join(CREATOR_FIELDS)} FROM clipper.account_creator "
-        "WHERE account_id = %s AND creator_id = %s",
-        (item["account_id"], item["creator_id"]),
+        f"SELECT {', '.join(CREATOR_FIELDS)} FROM clipper.creator WHERE creator_id = %s",
+        (item["creator_id"],),
     )
     after = dict(zip(CREATOR_FIELDS, cursor.fetchone()))
     _audit(cursor, username, "save_creator", before, after)
@@ -316,52 +352,44 @@ def save_creator(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
 
 
 def save_flow(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        raise ValueError("flow must be an object.")
-    unknown = set(payload) - {"account_id", "creator_id", "platform", "enabled", "start_date"}
-    if unknown:
-        raise ValueError(f"Unsupported flow fields: {', '.join(sorted(unknown))}.")
-    account = _identifier(payload.get("account_id"), "account_id")
-    creator = _identifier(payload.get("creator_id"), "creator_id")
-    platform = _text(payload.get("platform"), "platform")
-    if platform not in ("instagram", "youtube"):
-        raise ValueError("platform must be instagram or youtube.")
-    enabled = _boolean(payload.get("enabled"), "enabled")
-    start = payload.get("start_date")
-    if start in (None, ""):
-        start = None
-    elif isinstance(start, str):
-        try:
-            start = date.fromisoformat(start)
-        except ValueError as error:
-            raise ValueError("start_date must be YYYY-MM-DD.") from error
-    elif not isinstance(start, date):
-        raise ValueError("start_date must be YYYY-MM-DD.")
+    item = flow_payload(payload)
+    account, creator = item["account_id"], item["creator_id"]
     cursor.execute(
         "SELECT row_to_json(f) FROM clipper.account_creator_flow f "
-        "WHERE account_id = %s AND creator_id = %s AND platform = %s",
-        (account, creator, platform),
+        "WHERE account_id = %s AND creator_id = %s",
+        (account, creator),
     )
     before_row = cursor.fetchone()
     before = before_row[0] if before_row else None
-    if not enabled:
+    disabled_platforms = [
+        platform for platform, enabled in (
+            ("instagram", item["instagram_enabled"]), ("youtube", item["youtube_enabled"]),
+        ) if not enabled
+    ]
+    if disabled_platforms:
         cursor.execute(
-            "SELECT run_id FROM clipper.run WHERE account_id = %s AND creator_id = %s AND platform = %s "
+            "SELECT run_id FROM clipper.clip WHERE account_id = %s AND creator_id = %s AND platform = ANY(%s) "
             "AND stage IN ('source', 'ai', 'editor', 'publisher', 'publishing') LIMIT 1",
-            (account, creator, platform),
+            (account, creator, disabled_platforms),
         )
         active = cursor.fetchone()
         if active:
             raise ValueError(f"Cannot disable the flow while {active[0]} is active.")
     cursor.execute(
         "INSERT INTO clipper.account_creator_flow "
-        "(account_id, creator_id, platform, enabled, start_date, updated_at) "
-        "VALUES (%s, %s, %s, %s, %s, now()) "
-        "ON CONFLICT (account_id, creator_id, platform) DO UPDATE "
-        "SET enabled = EXCLUDED.enabled, start_date = EXCLUDED.start_date, updated_at = now()",
-        (account, creator, platform, enabled, start),
+        "(account_id, creator_id, instagram_posts_per_day, youtube_posts_per_day, "
+        "instagram_enabled, youtube_enabled, instagram_start_date, youtube_start_date, updated_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now()) "
+        "ON CONFLICT (account_id, creator_id) DO UPDATE SET "
+        "instagram_posts_per_day = EXCLUDED.instagram_posts_per_day, "
+        "youtube_posts_per_day = EXCLUDED.youtube_posts_per_day, "
+        "instagram_enabled = EXCLUDED.instagram_enabled, "
+        "youtube_enabled = EXCLUDED.youtube_enabled, "
+        "instagram_start_date = EXCLUDED.instagram_start_date, "
+        "youtube_start_date = EXCLUDED.youtube_start_date, updated_at = now()",
+        tuple(item[field] for field in FLOW_FIELDS),
     )
-    if not enabled:
+    for platform in disabled_platforms:
         cursor.execute(
             "UPDATE clipper.clip SET stage = 'skipped', error = %s, updated_at = now() "
             "WHERE account_id = %s AND creator_id = %s AND platform = %s "
@@ -369,12 +397,11 @@ def save_flow(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
             ("Flow disabled in the Clipper admin UI.", account, creator, platform),
         )
     cursor.execute(
-        "SELECT account_id, creator_id, platform, enabled, start_date, updated_at "
+        f"SELECT {', '.join(FLOW_FIELDS)} "
         "FROM clipper.account_creator_flow "
-        "WHERE account_id = %s AND creator_id = %s AND platform = %s",
-        (account, creator, platform),
+        "WHERE account_id = %s AND creator_id = %s",
+        (account, creator),
     )
-    after = dict(zip(("account_id", "creator_id", "platform", "enabled", "start_date", "updated_at"),
-                     cursor.fetchone()))
+    after = dict(zip(FLOW_FIELDS, cursor.fetchone()))
     _audit(cursor, username, "save_flow", before, after)
     return after

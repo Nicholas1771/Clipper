@@ -33,11 +33,12 @@ def load_candidate_cache(account: str, creator: str) -> dict[str, Any] | None:
     _validate(account, creator)
     with _connection() as connection, connection.cursor() as cursor:
         cursor.execute(
-            "SELECT payload FROM clipper.candidate_caches WHERE account_id = %s AND creator_id = %s",
+            "SELECT candidate_cache FROM clipper.account_creator_flow "
+            "WHERE account_id = %s AND creator_id = %s",
             (account, creator),
         )
         row = cursor.fetchone()
-        if row is None:
+        if row is None or row[0] is None:
             return None
         if (
             not isinstance(row[0], dict) or not isinstance(row[0].get("scope"), str)
@@ -59,7 +60,10 @@ def save_candidate_cache(account: str, creator: str, payload: dict[str, Any]) ->
     with _connection() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_ID,))
         cursor.execute(
-            "INSERT INTO clipper.candidate_caches (account_id, creator_id, payload) VALUES (%s, %s, %s) "
-            "ON CONFLICT (account_id, creator_id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = now()",
-            (account, creator, Json(payload)),
+            "UPDATE clipper.account_creator_flow SET candidate_cache = %s, "
+            "candidate_cache_updated_at = now(), updated_at = now() "
+            "WHERE account_id = %s AND creator_id = %s",
+            (Json(payload), account, creator),
         )
+        if cursor.rowcount != 1:
+            raise ValueError(f"Creator flow {account}/{creator} does not exist.")

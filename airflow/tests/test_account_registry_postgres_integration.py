@@ -120,8 +120,8 @@ class AccountRegistryIntegrationTests(unittest.TestCase):
         account = "flow" + uuid4().hex[:12]
         self.add_account(account, status="active")
         self.execute(
-            "UPDATE clipper.account_creator_flow SET enabled = false "
-            "WHERE account_id = %s AND creator_id = 'samplecreator' AND platform = 'instagram'",
+            "UPDATE clipper.account_creator_flow SET instagram_enabled = false "
+            "WHERE account_id = %s AND creator_id = 'samplecreator'",
             (account,),
         )
         runtime = load_runtime(account)
@@ -129,11 +129,26 @@ class AccountRegistryIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not configured"):
             clipper_adhoc.create_run(account, "samplecreator", "instagram")
         self.execute(
-            "UPDATE clipper.account_creator_flow SET enabled = true "
-            "WHERE account_id = %s AND creator_id = 'samplecreator' AND platform = 'instagram'",
+            "UPDATE clipper.account_creator_flow SET instagram_enabled = true "
+            "WHERE account_id = %s AND creator_id = 'samplecreator'",
             (account,),
         )
         self.assertEqual(1, load_runtime(account).instagram_posts_per_day)
+
+    def test_global_creator_can_have_independent_account_pipelines(self):
+        first = "first" + uuid4().hex[:12]
+        second = "second" + uuid4().hex[:12]
+        self.add_account(first, status="active")
+        self.add_account(second, status="active")
+        with clipper_state.connect_state_db() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM clipper.creator WHERE creator_id = 'samplecreator'")
+            self.assertEqual(1, cursor.fetchone()[0])
+            cursor.execute(
+                "SELECT account_id FROM clipper.account_creator_flow "
+                "WHERE creator_id = 'samplecreator' AND account_id = ANY(%s) ORDER BY account_id",
+                ([first, second],),
+            )
+            self.assertEqual(sorted((first, second)), [row[0] for row in cursor.fetchall()])
 
     def test_stop_start_and_activation_use_the_account_row(self):
         account = "dynamic" + uuid4().hex[:12]

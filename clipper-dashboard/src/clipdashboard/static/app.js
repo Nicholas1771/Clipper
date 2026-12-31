@@ -394,10 +394,13 @@ const ACCOUNT_DEFAULT = {
   youtube_end_hour: 22, min_gap_minutes: 60, queue_dir: "", s3_key_prefix: "", platform_start_date: null,
 };
 const CREATOR_DEFAULT = {
-  account_id: "", creator_id: "", streamer_name: "", streamer_hashtag: "", instagram_posts_per_day: 0,
-  youtube_posts_per_day: 0, source_hashtags: [], keyword_filter: "", lookback_hours: 48,
+  creator_id: "", streamer_name: "", streamer_hashtag: "", source_hashtags: [], keyword_filter: "", lookback_hours: 48,
   minimum_view_count: 1000, download_video_files: false, authorized_download_profiles: [],
   require_source_kick_branding: true, kick_branding_path: "",
+};
+const FLOW_DEFAULT = {
+  account_id: "", creator_id: "", instagram_posts_per_day: 0, youtube_posts_per_day: 0,
+  instagram_enabled: false, youtube_enabled: false, instagram_start_date: null, youtube_start_date: null,
 };
 
 async function adminView() {
@@ -421,26 +424,6 @@ async function adminView() {
       el("button", { type: "submit", class: "active" }, "Sign in")))];
   }
   const configuration = await get("/api/admin/config");
-  const flowRows = configuration.flows.map((flow) => {
-    const enabled = el("input", { type: "checkbox", checked: flow.enabled });
-    const start = el("input", { type: "date", value: flow.start_date || "" });
-    return {
-      ...flow,
-      enabled: enabled,
-      start_date: start,
-      save: el("button", { type: "button", onclick: async () => {
-        try {
-          await request("/api/admin/flow", {
-            account_id: flow.account_id, creator_id: flow.creator_id, platform: flow.platform,
-            enabled: enabled.checked, start_date: start.value || null,
-          });
-          await render();
-        } catch (error) {
-          show("Flow was not changed", error.message);
-        }
-      } }, "Save"),
-    };
-  });
   return [
     el("div", { class: "admin-head" },
       el("div", {}, el("h2", {}, "Administration"), el("p", { class: "muted" },
@@ -457,12 +440,9 @@ async function adminView() {
     editor("creator", configuration.schema.creator, CREATOR_DEFAULT, false),
     ...configuration.creators.map((item) => editor("creator", configuration.schema.creator, item, true)),
     el("h2", {}, "Account / creator flows"),
-    el("p", { class: "muted" }, "A disabled flow skips unclaimed pending and queued runs. Changes to enabled flows affect the next plan."),
-    grid("flows", [
-      ["account_id", "Account"], ["creator_id", "Creator"], ["platform", "Platform"],
-      ["enabled", "Enabled", { render: (value) => value }],
-      ["start_date", "Effective date", { render: (value) => value }], ["save", "", { render: (value) => value }],
-    ], flowRows),
+    el("p", { class: "muted" }, "One pipeline belongs to each account + creator pair. Platform quotas, dates, enablement, and its candidate cache are stored together."),
+    editor("flow", configuration.schema.flow, FLOW_DEFAULT, false),
+    ...configuration.flows.map((item) => editor("flow", configuration.schema.flow, item, true)),
     el("p", { class: "muted" }, "Every successful change is written to clipper.admin_audit."),
   ];
 }

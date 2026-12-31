@@ -63,7 +63,7 @@ Never copy queue media, archives, or generated state from a workstation.
 
 ## Verify
 
-Confirm the services are active, `airflow dags list-import-errors` is empty, and the expected DAGs are unpaused. Check the next runs in `clipper.run`. To check an account's publishing configuration without posting:
+Confirm the services are active, `airflow dags list-import-errors` is empty, and the expected DAGs are unpaused. Check the next non-rejected rows in `clipper.clip`. To check an account's publishing configuration without posting:
 
 ```bash
 /home/ubuntu/venv/bin/python airflow/clipper_preflight.py ACCOUNT_ID

@@ -31,14 +31,12 @@ CREATE TABLE IF NOT EXISTS clipper.account (
 CREATE UNIQUE INDEX IF NOT EXISTS account_instagram_name_idx ON clipper.account (lower(instagram_account_name));
 CREATE UNIQUE INDEX IF NOT EXISTS account_youtube_name_idx ON clipper.account (lower(youtube_account_name));
 
--- One row per creator an account posts, with everything that run needs.
-CREATE TABLE IF NOT EXISTS clipper.account_creator (
-    account_id text NOT NULL REFERENCES clipper.account (account_id) ON DELETE CASCADE,
-    creator_id text NOT NULL CHECK (creator_id ~ '^[a-z0-9][a-z0-9_-]{0,47}$'),
+-- One globally identified creator. Account quotas and run state live in
+-- account_creator_flow so the same creator can be attached to multiple accounts.
+CREATE TABLE IF NOT EXISTS clipper.creator (
+    creator_id text PRIMARY KEY CHECK (creator_id ~ '^[a-z0-9][a-z0-9_-]{0,47}$'),
     streamer_name text NOT NULL,
     streamer_hashtag text NOT NULL,
-    instagram_posts_per_day smallint NOT NULL CHECK (instagram_posts_per_day BETWEEN 0 AND 100),
-    youtube_posts_per_day double precision NOT NULL CHECK (youtube_posts_per_day BETWEEN 0 AND 100),
     source_hashtags text[] NOT NULL CHECK (cardinality(source_hashtags) > 0),
     keyword_filter text,
     lookback_hours integer NOT NULL CHECK (lookback_hours > 0),
@@ -47,39 +45,34 @@ CREATE TABLE IF NOT EXISTS clipper.account_creator (
     authorized_download_profiles text[] NOT NULL DEFAULT '{}',
     require_source_kick_branding boolean NOT NULL,
     kick_branding_path text,
+    create_datetime_utc timestamp NOT NULL DEFAULT (now() AT TIME ZONE 'utc')
+);
+
+-- One pipeline per account and creator. Platform quotas are separate typed
+-- settings, while the candidate cache belongs to this pipeline.
+CREATE TABLE IF NOT EXISTS clipper.account_creator_flow (
+    account_id text NOT NULL REFERENCES clipper.account (account_id) ON DELETE CASCADE,
+    creator_id text NOT NULL REFERENCES clipper.creator (creator_id) ON DELETE CASCADE,
+    instagram_posts_per_day smallint NOT NULL CHECK (instagram_posts_per_day BETWEEN 0 AND 100),
+    youtube_posts_per_day double precision NOT NULL CHECK (youtube_posts_per_day BETWEEN 0 AND 100),
+    instagram_enabled boolean NOT NULL DEFAULT true,
+    youtube_enabled boolean NOT NULL DEFAULT true,
+    instagram_start_date date,
+    youtube_start_date date,
+    candidate_cache jsonb,
+    candidate_cache_updated_at timestamptz,
     create_datetime_utc timestamp NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
+    updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (account_id, creator_id)
 );
 
--- Platform activation is per account and creator. Quotas define how many posts
--- to plan; flow rows define whether those posts are enabled.
-CREATE TABLE IF NOT EXISTS clipper.account_creator_flow (
-    account_id text NOT NULL,
-    creator_id text NOT NULL,
-    platform text NOT NULL CHECK (platform IN ('instagram', 'youtube')),
-    enabled boolean NOT NULL DEFAULT true,
-    start_date date,
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (account_id, creator_id, platform),
-    CONSTRAINT account_creator_flow_creator_fkey
-        FOREIGN KEY (account_id, creator_id)
-        REFERENCES clipper.account_creator (account_id, creator_id) ON DELETE CASCADE
-);
-
-INSERT INTO clipper.account_creator_flow (account_id, creator_id, platform, enabled)
-SELECT account_id, creator_id, 'instagram', instagram_posts_per_day > 0
-FROM clipper.account_creator
-ON CONFLICT DO NOTHING;
-INSERT INTO clipper.account_creator_flow (account_id, creator_id, platform, enabled)
-SELECT account_id, creator_id, 'youtube', youtube_posts_per_day > 0
-FROM clipper.account_creator
-ON CONFLICT DO NOTHING;
-
 GRANT USAGE ON SCHEMA clipper TO airflow, ubuntu;
 GRANT SELECT, INSERT, UPDATE ON
-    clipper.account, clipper.account_creator, clipper.account_creator_flow TO airflow;
+    clipper.account, clipper.creator, clipper.account_creator_flow TO airflow;
 GRANT SELECT, UPDATE (status, platform_start_date) ON clipper.account TO ubuntu;
-GRANT SELECT ON clipper.account_creator, clipper.account_creator_flow TO ubuntu;
+GRANT SELECT ON clipper.creator TO ubuntu;
+GRANT SELECT, UPDATE (candidate_cache, candidate_cache_updated_at, updated_at)
+    ON clipper.account_creator_flow TO ubuntu;
 
 -- One row per run (a planned or manual post), plus one 'rejected' row for every
 -- source clip that a run turned down. A clip is never picked twice.
@@ -134,7 +127,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS clip_source_idx
 CREATE INDEX IF NOT EXISTS clip_source_lookup_idx ON clipper.clip (account_id, source_clip_id);
 CREATE INDEX IF NOT EXISTS clip_stage_idx ON clipper.clip (stage, slot_at);
 
--- The runs, without the rejected clips. Run queries read and update this.
-CREATE OR REPLACE VIEW clipper.run AS SELECT * FROM clipper.clip WHERE stage <> 'rejected';
-
-GRANT SELECT, INSERT, UPDATE ON clipper.clip, clipper.run TO airflow, ubuntu;
+GRANT SELECT, INSERT, UPDATE ON clipper.clip TO airflow, ubuntu;

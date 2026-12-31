@@ -129,7 +129,7 @@ with DAG(
             {},
             type="object",
             description=(
-                "Columns of clipper.account plus a creators list with the columns of clipper.account_creator. "
+                "Columns of clipper.account plus a creators list with creator and account_creator_flow settings. "
                 "Optional overlay_images maps creator_id to base64 PNG/JPEG data. "
                 "Alternatively provide account_id to deploy its existing PostgreSQL configuration."
             ),

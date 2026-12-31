@@ -52,7 +52,7 @@ def existing_plan(account_id: str, platform: str, local_day: object) -> dict | N
 
 def expire_platform_slots(cursor: Any, account_id: str, platform: str, now: datetime) -> None:
     cursor.execute(
-        "UPDATE clipper.run SET stage='skipped', "
+        "UPDATE clipper.clip SET stage='skipped', "
         "error='Slot expired before Airflow could start it.', updated_at=now() "
         "WHERE account_id=%s AND slot_key LIKE %s AND stage IN ('pending','queued') "
         "AND execution_owner IS NULL AND slot_at < %s",
@@ -78,7 +78,7 @@ def release_stale_runs(account_id: str, now: datetime) -> None:
         with connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT run_id, execution_owner FROM clipper.run "
+                    "SELECT run_id, execution_owner FROM clipper.clip "
                     "WHERE account_id=%s AND updated_at < %s AND ("
                     "(stage = ANY(%s) AND execution_owner IS NOT NULL) "
                     "OR (stage='queued' AND execution_owner IS NULL AND slot_key LIKE 'platform-adhoc-%%'))",
@@ -110,34 +110,43 @@ def dispatch_one(account_id: str, platform: str, now: datetime) -> list[dict[str
                     return []
                 expire_platform_slots(cursor, account_id, platform, now)
                 cursor.execute(
-                    "SELECT run_id, slot_key, stage FROM clipper.run "
+                    "SELECT creator_id, run_id, slot_key, stage, platform FROM clipper.clip "
                     "WHERE account_id=%s AND stage = ANY(%s) "
-                    "ORDER BY slot_at, run_id LIMIT 1",
+                    "ORDER BY slot_at, run_id",
                     (account_id, list(ACTIVE_STAGES)),
                 )
-                active = cursor.fetchone()
-                if active:
-                    run_id, slot_key, stage = active
-                    if stage == "queued" and slot_key.startswith(f"{platform}-"):
-                        return [{"run_id": run_id}]
-                    return []
+                active = cursor.fetchall()
+                blocked_creators = {str(row[0] or "") for row in active}
+                working_creators = {
+                    str(row[0] or "") for row in active if row[3] in WORKING_STAGES
+                }
+                retry = [
+                    {"run_id": run_id}
+                    for creator, run_id, slot_key, stage, run_platform in active
+                    if stage == "queued" and run_platform == platform and str(creator or "") not in working_creators
+                ]
                 cursor.execute(
-                    "SELECT run_id FROM clipper.run WHERE account_id=%s AND slot_key LIKE %s "
-                    "AND stage='pending' AND slot_at <= %s AND slot_at >= %s "
-                    "ORDER BY slot_at, run_id LIMIT 1 FOR UPDATE",
-                    (account_id, prefix, now, now - SLOT_GRACE),
+                    "WITH first_per_creator AS ("
+                    "SELECT DISTINCT ON (creator_id) run_id, creator_id, slot_at "
+                    "FROM clipper.clip WHERE account_id=%s AND slot_key LIKE %s "
+                    "AND platform=%s AND stage='pending' AND slot_at <= %s AND slot_at >= %s "
+                    "AND NOT (creator_id = ANY(%s)) "
+                    "ORDER BY creator_id, slot_at, run_id) "
+                    "SELECT run_id, slot_at FROM first_per_creator ORDER BY slot_at, run_id FOR UPDATE",
+                    (account_id, prefix, platform, now, now - SLOT_GRACE, list(blocked_creators)),
                 )
-                row = cursor.fetchone()
-                if row is None:
-                    return []
-                cursor.execute(
-                    "UPDATE clipper.run SET stage='queued', updated_at=now() "
-                    "WHERE run_id=%s AND stage='pending'",
-                    (row[0],),
-                )
-                if cursor.rowcount != 1:
-                    raise RuntimeError("The scheduled run changed during dispatch.")
-                return [{"run_id": row[0]}]
+                pending = cursor.fetchall()
+                queued = list(retry)
+                for run_id, _ in pending:
+                    cursor.execute(
+                        "UPDATE clipper.clip SET stage='queued', updated_at=now() "
+                        "WHERE run_id=%s AND stage='pending' AND stage <> 'rejected'",
+                        (run_id,),
+                    )
+                    if cursor.rowcount != 1:
+                        raise RuntimeError("The scheduled run changed during dispatch.")
+                    queued.append({"run_id": run_id})
+                return queued
     finally:
         connection.close()
 

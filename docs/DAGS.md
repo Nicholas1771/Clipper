@@ -47,7 +47,7 @@ enabled -> generate_plan -> find_youtube_preparation -> trigger_preparation  (Yo
 
 - `enabled` reads the Airflow variable `clipper_scheduler_enabled`, keyed `clipper_scheduler_<account>_<platform>` (default on).
 - `generate_plan` builds today's plan if missing, and emails the schedule when it does. A failed email is not retried.
-- `find_due` returns at most one run; the pipeline DAG run uses the run ID, so it cannot start twice. A failed trigger puts the run back to `pending`.
+- `find_due` returns at most one due run for each creator; pipeline DAG runs use their run IDs, so different creators no longer block each other. A failed trigger puts that run back to `pending`.
 - YouTube is prepared in its own DAG so a busy worker pool never blocks Instagram.
 
 See [scheduling rules](PIPELINE.md#scheduling).
@@ -99,7 +99,7 @@ Checks that the Airflow services and PostgreSQL are active, the account registry
 
 `register_account -> apply_account_config -> enable_platform_dags -> activate_platform_schedules`
 
-Parameters: `account_config` (the `clipper.account` columns plus a `creators` list with the `account_creator` columns; optional `overlay_images` maps creator ID to base64 PNG or JPEG, max 4 MiB), or `account_id` to deploy an account already in the database.
+Parameters: `account_config` (the `clipper.account` columns plus a `creators` list containing creator and flow columns; optional `overlay_images` maps creator ID to base64 PNG or JPEG, max 4 MiB), or `account_id` to deploy an account already in the database.
 
 The account is checked (configuration, asset files, credentials) before it becomes `active`, and scheduling starts the next local day. Store credentials first with [set_credentials.py](PIPELINE.md#platform-credentials). Overlay uploads apply only to new or failed accounts; they are installed under `clipper-editor/overlays/kick/accounts/<account>/`. To add an overlay by hand, use `airflow/upload_overlay_asset.py`.
 
@@ -137,6 +137,6 @@ The address changes when the tunnel restarts. The admin password is in SSM (`air
 
 ## Debugging a run
 
-1. Find it in `clipper.run`: [`stage`](PIPELINE.md#runs), `error`, `queue_run_dir`. Its rejected clips are its `stage = 'rejected'` rows in `clipper.clip`.
+1. Find it in `clipper.clip` (`stage <> 'rejected'`): [`stage`](PIPELINE.md#runs), `error`, `queue_run_dir`. Rejected clips are separate `stage = 'rejected'` rows.
 2. Read the task log in the Airflow UI, or the worker unit's journal: `sudo journalctl -u 'clipper-airflow-stage-<account>-*'`.
 3. For `publish_uncertain`, check the platform and [reconcile](PIPELINE.md#uncertain-publishes) before anything else.

@@ -36,7 +36,7 @@ def regenerate_platform(selector: str, platform: str, now: datetime) -> list[dic
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT account_id, stage FROM clipper.run "
+                    "SELECT account_id, stage FROM clipper.clip "
                     "WHERE account_id=ANY(%s) AND stage = ANY(%s) LIMIT 1",
                     (accounts, list(ACTIVE_STAGES)),
                 )
@@ -62,8 +62,8 @@ def regenerate_platform(selector: str, platform: str, now: datetime) -> list[dic
                             or plan.get("day") != day.isoformat() or not isinstance(slots, list)):
                         raise RuntimeError("The stored platform plan has an invalid identity or shape.")
                     cursor.execute(
-                        "SELECT slot_key, slot_at, stage, kind FROM clipper.run "
-                        "WHERE account_id=%s AND local_date=%s AND slot_key LIKE %s "
+                        "SELECT slot_key, slot_at, stage, kind FROM clipper.clip "
+                        "WHERE account_id=%s AND local_date=%s AND slot_key LIKE %s AND stage <> 'rejected' "
                         "ORDER BY slot_key FOR UPDATE",
                         (account, day, f"{platform}-%"),
                     )
@@ -82,7 +82,7 @@ def regenerate_platform(selector: str, platform: str, now: datetime) -> list[dic
                             raise RuntimeError(f"Invalid platform plan slot {key}.")
                         slots[index]["slot_at"] = when.isoformat()
                         cursor.execute(
-                            "UPDATE clipper.run SET slot_at=%s, updated_at=now() "
+                            "UPDATE clipper.clip SET slot_at=%s, updated_at=now() "
                             "WHERE account_id=%s AND local_date=%s AND slot_key=%s AND stage='pending'",
                             (when, account, day, key),
                         )

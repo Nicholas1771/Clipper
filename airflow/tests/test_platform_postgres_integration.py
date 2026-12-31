@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import clipper_platform_plan as planning
 import clipper_platform_activation as activation
+import clipper_platform_scheduler as scheduler
 import clipper_staged_pipeline as staged
 import clipper_state
 from common import run_store
@@ -43,6 +44,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
         secrets = patch("common.runtime.load_secrets", return_value={})
         secrets.start()
         self.addCleanup(secrets.stop)
+        self.register_account()
 
     def plan(self, platform: str, offset: int) -> dict:
         day = self.now.date()
@@ -71,7 +73,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT slot_at, count(*) FROM clipper.run WHERE account_id=%s GROUP BY slot_at",
+                    "SELECT slot_at, count(*) FROM clipper.clip WHERE account_id=%s GROUP BY slot_at",
                     (self.account,),
                 )
                 rows = cursor.fetchall()
@@ -107,7 +109,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
             with connection:
                 with connection.cursor() as cursor:
                     cursor.execute(
-                        "UPDATE clipper.run SET stage='queued' WHERE run_id IN (%s,%s)",
+                        "UPDATE clipper.clip SET stage='queued' WHERE run_id IN (%s,%s)",
                         (first_id, second_id),
                     )
         finally:
@@ -231,9 +233,78 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(1, len(winners))
         staged.assert_stage_owner(run_id, winners[0], "source")
 
+    def test_different_creators_claim_independent_pipelines(self):
+        connection = clipper_state.connect_state_db()
+        try:
+            with connection, connection.cursor() as cursor:
+                cursor.execute(
+                    "INSERT INTO clipper.creator "
+                    "(creator_id, streamer_name, streamer_hashtag, source_hashtags, lookback_hours, "
+                    "minimum_view_count, require_source_kick_branding) "
+                    "VALUES ('other', 'Other', 'other', ARRAY['sample'], 4, 0, false) "
+                    "ON CONFLICT (creator_id) DO NOTHING"
+                )
+                cursor.execute(
+                    "INSERT INTO clipper.account_creator_flow "
+                    "(account_id, creator_id, instagram_posts_per_day, youtube_posts_per_day) "
+                    "VALUES (%s, 'other', 1, 0)",
+                    (self.account,),
+                )
+        finally:
+            connection.close()
+        first = clipper_state.create_ad_hoc_clip_run(
+            account_id=self.account, local_date=self.now.date(), slot_at=self.now,
+            creator_id="creator", creator_name="Creator", platform="instagram",
+        )
+        second = clipper_state.create_ad_hoc_clip_run(
+            account_id=self.account, local_date=self.now.date(), slot_at=self.now,
+            creator_id="other", creator_name="Other", platform="instagram",
+        )
+        self.assertEqual("source", staged.claim_stage_run(
+            first, self.account, "instagram", "a" * 64,
+        )["stage"])
+        self.assertEqual("source", staged.claim_stage_run(
+            second, self.account, "instagram", "b" * 64,
+        )["stage"])
+
+    def test_dispatch_returns_one_due_run_per_creator(self):
+        connection = clipper_state.connect_state_db()
+        try:
+            with connection, connection.cursor() as cursor:
+                cursor.execute(
+                    "INSERT INTO clipper.creator "
+                    "(creator_id, streamer_name, streamer_hashtag, source_hashtags, lookback_hours, "
+                    "minimum_view_count, require_source_kick_branding) "
+                    "VALUES ('other', 'Other', 'other', ARRAY['sample'], 4, 0, false) "
+                    "ON CONFLICT (creator_id) DO NOTHING"
+                )
+                cursor.execute(
+                    "INSERT INTO clipper.account_creator_flow "
+                    "(account_id, creator_id, instagram_posts_per_day, youtube_posts_per_day) "
+                    "VALUES (%s, 'other', 1, 0)",
+                    (self.account,),
+                )
+        finally:
+            connection.close()
+        plan = self.plan("instagram", -1)
+        first = plan["slots"][0]
+        second = dict(
+            first, run_id=f"{self.account}-{self.now:%Y%m%d}-instagram-001",
+            slot_key="instagram-001", creator_id="other", creator_name="Other",
+            slot_at=(self.now + timedelta(seconds=30)).isoformat(),
+        )
+        plan["slots"].append(second)
+        planning.persist_platform_plan(plan)
+        dispatched = scheduler.dispatch_one(
+            self.account, "instagram", self.now + timedelta(minutes=1),
+        )
+        self.assertEqual({first["run_id"], second["run_id"]}, {item["run_id"] for item in dispatched})
+
     def register_account(self):
+        config = valid_config()
+        config["creators"][0]["creator_id"] = "creator"
         clipper_state.register_new_account({
-            **valid_config(), "account_id": self.account,
+            **config, "account_id": self.account,
             "instagram_account_name": f"ig_{self.account}", "youtube_account_name": f"yt_{self.account}",
         })
         connection = clipper_state.connect_state_db()
@@ -335,7 +406,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
         try:
             with connection:
                 with connection.cursor() as cursor:
-                    cursor.execute("UPDATE clipper.run SET stage='queued' WHERE run_id=%s", (run_id,))
+                    cursor.execute("UPDATE clipper.clip SET stage='queued' WHERE run_id=%s", (run_id,))
         finally:
             connection.close()
 

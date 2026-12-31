@@ -130,6 +130,12 @@ class AccountConfigTests(unittest.TestCase):
              for creator in clipper_state.effective_creators(normalized)],
             [("samplecreator", 0, 1.0)],
         )
+        config["creators"][0]["flows"] = {"instagram": False, "youtube": False}
+        fully_disabled = clipper_state.validate_account_config(config)
+        self.assertEqual([(0, 0.0)], [
+            (creator["instagram_posts_per_day"], creator["youtube_posts_per_day"])
+            for creator in clipper_state.effective_creators(fully_disabled)
+        ])
 
     def test_lookback_and_minimum_views_are_required_per_creator(self) -> None:
         for column in ("lookback_hours", "minimum_view_count"):
@@ -160,22 +166,24 @@ class AccountConfigTests(unittest.TestCase):
         connection = MagicMock()
         connection.__enter__.return_value = connection
         cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = None
+        normalized = clipper_state.validate_account_config(valid_config())
+        creator_values = tuple(normalized["creators"][0][column] for column in clipper_state.CREATOR_COLUMNS)
+        cursor.fetchone.side_effect = [None, creator_values]
         with patch.object(clipper_state, "connect_state_db", return_value=connection):
             clipper_state.register_new_account(valid_config())
 
         account = next(call for call in cursor.execute.call_args_list
                        if call.args[0].startswith("INSERT INTO clipper.account ("))
         creator = next(call for call in cursor.execute.call_args_list
-                       if call.args[0].startswith("INSERT INTO clipper.account_creator ("))
+                       if call.args[0].startswith("INSERT INTO clipper.creator ("))
         self.assertIn("INSERT INTO clipper.account (", account.args[0])
         self.assertIn("'pending'", account.args[0])
         self.assertEqual(len(clipper_state.ACCOUNT_COLUMNS), len(account.args[1]))
-        self.assertIn("INSERT INTO clipper.account_creator", creator.args[0])
-        self.assertEqual("sampleclips", creator.args[1][0])
-        flows = [call for call in cursor.execute.call_args_list
-                 if call.args[0].startswith("INSERT INTO clipper.account_creator_flow")]
-        self.assertCountEqual(("instagram", "youtube"), [call.args[1][2] for call in flows])
+        self.assertIn("INSERT INTO clipper.creator", creator.args[0])
+        self.assertEqual("samplecreator", creator.args[1][0])
+        flow = next(call for call in cursor.execute.call_args_list
+                    if call.args[0].startswith("INSERT INTO clipper.account_creator_flow"))
+        self.assertEqual(("sampleclips", "samplecreator"), flow.args[1][:2])
 
     def test_registration_is_idempotent_and_only_revives_failed_accounts(self) -> None:
         for status, statements in (("active", 1), ("paused", 1), ("failed", 2)):

@@ -27,16 +27,6 @@ CREATE TABLE IF NOT EXISTS clipper.admin_audit (
     occurred_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Costs that are not metered per call. Edit usd_per_day when the AWS bill changes.
-CREATE TABLE IF NOT EXISTS clipper.fixed_costs (
-    item text PRIMARY KEY,
-    usd_per_day numeric NOT NULL CHECK (usd_per_day >= 0),
-    start_date date NOT NULL
-);
-INSERT INTO clipper.fixed_costs (item, usd_per_day, start_date)
-VALUES ('AWS server, disk, IP and snapshots', 0.22, '2026-10-10')
-ON CONFLICT (item) DO NOTHING;
-
 -- Calls recorded without a cost are priced here: refused prompts at zero, the few with no usable
 -- response at the average of similar calls (flagged as estimated).
 CREATE OR REPLACE VIEW clipper.ai_costs AS
@@ -67,18 +57,18 @@ FROM priced p LEFT JOIN averages a USING (actual_model, stage);
 GRANT USAGE ON SCHEMA clipper TO clipperweb;
 -- Listed one by one so that a new table is never published by accident.
 GRANT SELECT ON
-    clipper.account, clipper.account_creator, clipper.clip,
+    clipper.account, clipper.creator, clipper.clip,
     clipper.account_creator_flow,
-    clipper.candidate_caches, clipper.platform_daily_plans,
+    clipper.platform_daily_plans,
     clipper.reporting_apify, clipper.reporting_gemini,
-    clipper.retention_policies, clipper.fixed_costs,
+    clipper.retention_policies,
     clipper.ai_costs
 TO clipperweb;
 
 GRANT USAGE ON SCHEMA clipper TO clipperadmin;
 GRANT SELECT ON ALL TABLES IN SCHEMA clipper TO clipperadmin;
 GRANT INSERT, UPDATE ON
-    clipper.account, clipper.account_creator, clipper.account_creator_flow
+    clipper.account, clipper.creator, clipper.account_creator_flow
 TO clipperadmin;
 GRANT UPDATE (stage, error, updated_at) ON clipper.clip TO clipperadmin;
 GRANT INSERT ON clipper.admin_audit TO clipperadmin;

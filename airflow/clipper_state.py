@@ -63,20 +63,32 @@ REQUIRED_CREATOR_KEYS = (
     "require_source_kick_branding",
 )
 CREATOR_COLUMNS = (
-    *REQUIRED_CREATOR_KEYS,
+    "creator_id",
+    "streamer_name",
+    "streamer_hashtag",
+    "source_hashtags",
+    "lookback_hours",
+    "minimum_view_count",
+    "require_source_kick_branding",
     "keyword_filter",
     "download_video_files",
     "authorized_download_profiles",
     "kick_branding_path",
 )
+FLOW_QUOTA_COLUMNS = ("instagram_posts_per_day", "youtube_posts_per_day")
 ACCOUNT_SELECT = (
     f"SELECT {', '.join('a.' + column for column in ACCOUNT_COLUMNS)}, "
-    f"(SELECT json_agg(row_to_json(c) ORDER BY c.creator_id) FROM (SELECT {', '.join('ac.' + column for column in CREATOR_COLUMNS)}, "
-    "COALESCE((SELECT json_object_agg(f.platform, f.enabled AND "
-    "(f.start_date IS NULL OR f.start_date <= (now() AT TIME ZONE a.timezone)::date)) "
-    "FROM clipper.account_creator_flow f "
-    "WHERE f.account_id = ac.account_id AND f.creator_id = ac.creator_id), '{}'::json) AS flows "
-    "FROM clipper.account_creator ac WHERE ac.account_id = a.account_id) AS c) AS creators, a.status "
+    "(SELECT json_agg(row_to_json(c) ORDER BY c.creator_id) FROM (SELECT "
+    f"{', '.join('cr.' + column for column in CREATOR_COLUMNS)}, "
+    "f.instagram_posts_per_day, f.youtube_posts_per_day, "
+    "json_build_object("
+    "'instagram', f.instagram_enabled AND "
+    "(f.instagram_start_date IS NULL OR f.instagram_start_date <= (now() AT TIME ZONE a.timezone)::date), "
+    "'youtube', f.youtube_enabled AND "
+    "(f.youtube_start_date IS NULL OR f.youtube_start_date <= (now() AT TIME ZONE a.timezone)::date)"
+    ") AS flows "
+    "FROM clipper.creator cr JOIN clipper.account_creator_flow f USING (creator_id) "
+    "WHERE f.account_id = a.account_id) AS c) AS creators, a.status "
     "FROM clipper.account AS a"
 )
 # Provisioned accounts: they have DAGs and can be stopped and started.
@@ -117,7 +129,7 @@ def source_retry_is_safe(run_id: str, account_id: str, platform: str) -> bool:
                 lock_account_controls(cursor)
                 cursor.execute(
                     "SELECT account_id, platform, slot_key, stage, execution_owner "
-                    "FROM clipper.run WHERE run_id=%s FOR UPDATE",
+                    "FROM clipper.clip WHERE run_id=%s AND stage <> 'rejected' FOR UPDATE",
                     (run_id,),
                 )
                 row = cursor.fetchone()
@@ -150,8 +162,8 @@ def finalize_failed_platform_run(run_id: str, owner: str, *, dag_run_id: str | N
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT account_id, slot_key, stage, execution_owner FROM clipper.run "
-                    "WHERE run_id=%s FOR UPDATE",
+                    "SELECT account_id, slot_key, stage, execution_owner FROM clipper.clip "
+                    "WHERE run_id=%s AND stage <> 'rejected' FOR UPDATE",
                     (run_id,),
                 )
                 row = cursor.fetchone()
@@ -165,7 +177,7 @@ def finalize_failed_platform_run(run_id: str, owner: str, *, dag_run_id: str | N
                     if dag_run_id != run_id and not slot_key.startswith("platform-adhoc-"):
                         return False
                     cursor.execute(
-                        "UPDATE clipper.run SET stage='failed', error=%s, updated_at=now() "
+                        "UPDATE clipper.clip SET stage='failed', error=%s, updated_at=now() "
                         "WHERE run_id=%s AND stage='queued' AND execution_owner IS NULL",
                         ("Airflow execution failed before the run was claimed.", run_id),
                     )
@@ -175,7 +187,7 @@ def finalize_failed_platform_run(run_id: str, owner: str, *, dag_run_id: str | N
                 if not _platform_worker_units_inactive(account, run_id):
                     raise RuntimeError("The pipeline worker is still active; its run was not changed.")
                 cursor.execute(
-                    "UPDATE clipper.run SET stage=%s, error=%s, updated_at=now() "
+                    "UPDATE clipper.clip SET stage=%s, error=%s, updated_at=now() "
                     "WHERE run_id=%s AND stage=%s AND execution_owner=%s",
                     ("publish_uncertain" if stage == "publishing" else "failed",
                      "Airflow execution failed after its worker stopped; inspect logs before recovery.",
@@ -288,7 +300,7 @@ def _validate_creator(
 ) -> dict[str, Any]:
     if not isinstance(item, dict):
         raise ValueError(f"{label} must be an object.")
-    unknown = set(item) - {*CREATOR_COLUMNS, "flows"}
+    unknown = set(item) - {*CREATOR_COLUMNS, *FLOW_QUOTA_COLUMNS, "flows"}
     missing = set(REQUIRED_CREATOR_KEYS) - set(item)
     if unknown:
         raise ValueError(f"Unsupported {label} keys: {', '.join(sorted(unknown))}.")
@@ -430,11 +442,18 @@ def validate_account_config(
         "creators": creators,
     }
     running = effective_creators(config)
-    instagram_quota = sum(creator["instagram_posts_per_day"] for creator in running)
     youtube_quota = sum(creator["youtube_posts_per_day"] for creator in running)
-    if not (instagram_quota or youtube_quota):
+    configured_instagram = (
+        sum(creator["instagram_posts_per_day"] for creator in creators)
+        if names["instagram_account_name"] else 0
+    )
+    configured_youtube = (
+        sum(creator["youtube_posts_per_day"] for creator in creators)
+        if names["youtube_account_name"] else 0.0
+    )
+    if not (configured_instagram or configured_youtube):
         raise ValueError("An account needs a positive quota on a platform that has an account name.")
-    if youtube_selection_mode(config) == "instagram_top" and youtube_quota and not instagram_quota:
+    if youtube_selection_mode(config) == "instagram_top" and youtube_quota and not configured_instagram:
         raise ValueError("Ranked YouTube sourcing requires a positive Instagram quota.")
     return config
 
@@ -509,7 +528,7 @@ def set_accounts_paused(account_ids: list[str], paused: bool, *, require_unpause
                     from common.run_store import ACTIVE_STAGES
 
                     cursor.execute(
-                        "SELECT account_id, stage FROM clipper.run "
+                        "SELECT account_id, stage FROM clipper.clip "
                         "WHERE account_id = ANY(%s) AND stage = ANY(%s) LIMIT 1",
                         (account_ids, list(ACTIVE_STAGES)),
                     )
@@ -596,7 +615,7 @@ def reset_queued_clip_run(run_id: str) -> bool:
         with connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE clipper.run SET stage = 'pending', error = NULL, updated_at = now() "
+                    "UPDATE clipper.clip SET stage = 'pending', error = NULL, updated_at = now() "
                     "WHERE run_id = %s AND stage = 'queued'",
                     (run_id,),
                 )
@@ -615,7 +634,7 @@ def fail_unprepared_youtube_slots(account_id: str, error: str) -> int:
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "UPDATE clipper.run SET stage = 'failed', error = %s, "
+                    "UPDATE clipper.clip SET stage = 'failed', error = %s, "
                     "updated_at = now() WHERE account_id = %s AND slot_key LIKE 'youtube-%%' "
                     "AND stage IN ('pending', 'queued') AND execution_owner IS NULL AND slot_at <= now()",
                     (error[:2000], account_id),
@@ -654,7 +673,7 @@ def get_next_scheduled_slot(account_id: str, now: datetime, *, platform: str) ->
     try:
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT min(slot_at) FROM clipper.run "
+                "SELECT min(slot_at) FROM clipper.clip "
                 "WHERE account_id = %s AND local_date = %s AND slot_at > %s "
                 "AND slot_key LIKE %s "
                 "AND stage IN ('pending', 'queued') "
@@ -710,17 +729,32 @@ def register_new_account(config: dict[str, Any]) -> None:
                     [normalized[column] for column in ACCOUNT_COLUMNS],
                 )
                 for creator in normalized["creators"]:
+                    creator_values = [creator[column] for column in CREATOR_COLUMNS]
                     cursor.execute(
-                        f"INSERT INTO clipper.account_creator (account_id, {', '.join(CREATOR_COLUMNS)}) "
-                        f"VALUES ({', '.join(['%s'] * (len(CREATOR_COLUMNS) + 1))})",
-                        [account_id, *(creator[column] for column in CREATOR_COLUMNS)],
+                        f"INSERT INTO clipper.creator ({', '.join(CREATOR_COLUMNS)}) "
+                        f"VALUES ({', '.join(['%s'] * len(CREATOR_COLUMNS))}) "
+                        "ON CONFLICT (creator_id) DO NOTHING",
+                        creator_values,
                     )
-                    for platform, enabled in creator["flows"].items():
-                        cursor.execute(
-                            "INSERT INTO clipper.account_creator_flow "
-                            "(account_id, creator_id, platform, enabled) VALUES (%s, %s, %s, %s)",
-                            (account_id, creator["creator_id"], platform, enabled),
+                    cursor.execute(
+                        f"SELECT {', '.join(CREATOR_COLUMNS)} FROM clipper.creator "
+                        "WHERE creator_id = %s FOR UPDATE",
+                        (creator["creator_id"],),
+                    )
+                    if cursor.fetchone() != tuple(creator_values):
+                        raise ValueError(
+                            f"Creator {creator['creator_id']} already exists with different configuration."
                         )
+                    cursor.execute(
+                        "INSERT INTO clipper.account_creator_flow "
+                        "(account_id, creator_id, instagram_posts_per_day, youtube_posts_per_day, "
+                        "instagram_enabled, youtube_enabled) VALUES (%s, %s, %s, %s, %s, %s)",
+                        (
+                            account_id, creator["creator_id"],
+                            creator["instagram_posts_per_day"], creator["youtube_posts_per_day"],
+                            creator["flows"]["instagram"], creator["flows"]["youtube"],
+                        ),
+                    )
     finally:
         connection.close()
 

@@ -47,8 +47,8 @@ def reconcile_publish(
                 if not account_is_paused(cursor, account_id):
                     raise RuntimeError("Pause the account before reconciling a publish.")
                 cursor.execute(
-                    "SELECT account_id, kind, stage, slot_key, source_clip_id FROM clipper.run "
-                    "WHERE run_id = %s FOR UPDATE",
+                    "SELECT account_id, kind, stage, slot_key, source_clip_id FROM clipper.clip "
+                    "WHERE run_id = %s AND stage <> 'rejected' FOR UPDATE",
                     (run_id,),
                 )
                 run = cursor.fetchone()
@@ -58,7 +58,7 @@ def reconcile_publish(
                 if is_platform_run(run[3]) and not _platform_worker_units_inactive(account_id, run_id):
                     raise RuntimeError("The pipeline worker is still active; no changes were made.")
                 cursor.execute(
-                    "SELECT run_id FROM clipper.run WHERE account_id = %s AND stage = ANY(%s) LIMIT 1",
+                    "SELECT run_id FROM clipper.clip WHERE account_id = %s AND stage = ANY(%s) LIMIT 1",
                     (account_id, list(ACTIVE_STAGES)),
                 )
                 if cursor.fetchone() is not None:
@@ -66,7 +66,7 @@ def reconcile_publish(
                 if run[4] is not None and run[4] != source_clip_id:
                     raise RuntimeError("The supplied clip does not match the run's clip.")
                 cursor.execute(
-                    "UPDATE clipper.run SET stage = %s, source_clip_id = %s, "
+                    "UPDATE clipper.clip SET stage = %s, source_clip_id = %s, "
                     "published_at = CASE WHEN %s THEN COALESCE(published_at, now()) ELSE published_at END, "
                     "error = %s, updated_at = now() WHERE run_id = %s AND stage = 'publish_uncertain'",
                     ("published" if outcome == "published" else "failed", source_clip_id, outcome == "published",

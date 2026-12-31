@@ -46,8 +46,9 @@ def build_report(end: datetime) -> str:
     try:
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT account_id, creator_name, slot_key, stage, platform FROM clipper.run "
+                "SELECT account_id, creator_name, slot_key, stage, platform FROM clipper.clip "
                 "WHERE account_id = ANY(%s) AND slot_at >= %s AND slot_at < %s "
+                "AND stage <> 'rejected' "
                 "AND (slot_key LIKE 'instagram-%%' OR slot_key LIKE 'youtube-%%' "
                 "OR slot_key LIKE 'clip-%%' OR slot_key LIKE 'youtube_replay-%%')",
                 (accounts, start, next_day),

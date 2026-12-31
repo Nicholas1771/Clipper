@@ -19,7 +19,7 @@ Each stage runs as its own process: `clipper_staged_pipeline.py <account> <platf
 
 ## Runs
 
-A run is one row in `clipper.clip`, from the planned slot to the post. It is the only run state: no other table or file records where a run is. When sourcing turns a clip down, it adds a second row with the same `run_id`, `stage = 'rejected'`, the clip's stats and a `rejection_reason`. The view `clipper.run` is `clipper.clip` without those rows; run queries read and update it.
+A run is one row in `clipper.clip`, from the planned slot to the post. It is the only run state: no other table or view records where a run is. When sourcing turns a clip down, it adds a second row with the same `run_id`, `stage = 'rejected'`, the clip's stats and a `rejection_reason`. Run queries explicitly exclude rejected rows.
 
 - Run ID: `<account>-<YYYYMMDD>-<platform>-NNN`, or `<account>-<YYYYMMDD>-platform-adhoc-<hex>` for a manual run. Imported older posts start with `history-`.
 - `kind`: `clip`, or `youtube_replay` (ranked YouTube).
@@ -70,7 +70,7 @@ Each account gets one plan per platform per local day (`clipper.platform_daily_p
 - The number of slots is the sum of the creators' posts per day. A plan built mid-day is scaled to the part of the window left.
 - Slots are spread randomly but evenly over the window, at least `min_gap_minutes` apart (never less than 60 seconds). A full day that cannot fit raises an error.
 - Creators are assigned to slots randomly, in proportion to their quotas.
-- A creator's quota is zero until `account_creator_flow` is enabled for that platform. A `start_date` activates it on that local date; disabled flows do not receive new work.
+- A creator has a single `account_creator_flow` pipeline row. Each platform has its own quota, enabled flag, and optional local start date; disabled platforms do not receive new work.
 - A platform with no account name gets no slots.
 
 ### Dispatch
@@ -79,16 +79,16 @@ Every minute, for each account and platform:
 
 1. Close runs claimed by a pipeline for more than 2.5 hours (`STALE_RUN_AGE`) once their worker has stopped.
 2. Skip pending slots more than 45 minutes old (`SLOT_GRACE`).
-3. If the account already has an active run, do nothing, except re-send a `queued` run of this platform.
-4. Otherwise queue the oldest due slot.
+3. For each creator independently, re-send its queued run or queue its oldest due slot. One creator never blocks a different creator in the same account.
+4. Trigger separate pipeline DAG runs. The `clipper_workers` pool still limits physical CPU use, but run state and retry ownership are per account + creator.
 
-One worker processes every account in turn, so slots can start late.
+The worker pool can make slots wait, but it no longer serializes their state at account level.
 
 ## Sourcing
 
 1. Take the creator assigned to the slot.
 2. Exclude every `source_clip_id` the account already has in `clipper.clip`, posted or rejected. An account with a `publish_uncertain` run cannot source until it is [reconciled](#uncertain-publishes).
-3. Use the creator's cached candidates (`candidate_caches`). The cache is keyed to the hashtag list and branding requirement, so changing either forces a new search.
+3. Use the flow's `candidate_cache`. The cache is keyed to the hashtag list and branding requirement, so changing either forces a new search.
 4. If nothing cached is eligible, search Litescrape.
 5. Try candidates best first until one downloads and passes the checks.
 6. Put it on the run and write `source/`.

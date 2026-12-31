@@ -52,7 +52,7 @@ def state_counts() -> tuple[int, int]:
                 "AND (slot_key LIKE 'instagram-%' OR slot_key LIKE 'youtube-%' "
                 "OR slot_key LIKE 'platform-adhoc-%') "
                 "AND updated_at >= now() - interval '15 minutes') "
-                "FROM clipper.run"
+                "FROM clipper.clip"
             )
             row = cursor.fetchone()
             if row is None:

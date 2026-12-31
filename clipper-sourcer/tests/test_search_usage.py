@@ -47,10 +47,16 @@ class SearchUsageTests(unittest.TestCase):
                 (self.account, self.account),
             )
             cursor.execute(
-                "INSERT INTO clipper.account_creator (account_id, creator_id, streamer_name, streamer_hashtag, "
-                "instagram_posts_per_day, youtube_posts_per_day, source_hashtags, lookback_hours, "
+                "INSERT INTO clipper.creator (creator_id, streamer_name, streamer_hashtag, "
+                "source_hashtags, lookback_hours, "
                 "minimum_view_count, require_source_kick_branding) "
-                "VALUES (%s, 'creator', 'Creator', 'creator', 1, 0, ARRAY['sample'], 4, 0, false)",
+                "VALUES ('creator', 'Creator', 'creator', ARRAY['sample'], 4, 0, false) "
+                "ON CONFLICT (creator_id) DO NOTHING",
+            )
+            cursor.execute(
+                "INSERT INTO clipper.account_creator_flow "
+                "(account_id, creator_id, instagram_posts_per_day, youtube_posts_per_day) "
+                "VALUES (%s, 'creator', 1, 0)",
                 (self.account,),
             )
 

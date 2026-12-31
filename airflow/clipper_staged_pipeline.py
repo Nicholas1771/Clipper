@@ -43,8 +43,8 @@ def claim_stage_run(run_id: str, account_id: str, platform: str, owner: str) -> 
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT account_id, platform, kind, stage, slot_key, creator_id FROM clipper.run "
-                    "WHERE run_id = %s FOR UPDATE",
+                    "SELECT account_id, platform, kind, stage, slot_key, creator_id FROM clipper.clip "
+                    "WHERE run_id = %s AND stage <> 'rejected' FOR UPDATE",
                     (run_id,),
                 )
                 row = cursor.fetchone()
@@ -61,26 +61,29 @@ def claim_stage_run(run_id: str, account_id: str, platform: str, owner: str) -> 
                     raise RuntimeError(f"Run cannot be claimed at stage {stage}.")
                 if platform_is_stopped(cursor, account_id, platform):
                     raise RuntimeError(f"Account {account_id} is stopped or has no {platform} account.")
-                if kind == "clip":
+                if creator_id:
                     cursor.execute(
-                        "SELECT f.enabled AND "
-                        "(f.start_date IS NULL OR f.start_date <= (now() AT TIME ZONE a.timezone)::date) "
+                        "SELECT CASE WHEN %s = 'instagram' THEN "
+                        "f.instagram_enabled AND (f.instagram_start_date IS NULL OR "
+                        "f.instagram_start_date <= (now() AT TIME ZONE a.timezone)::date) "
+                        "ELSE f.youtube_enabled AND (f.youtube_start_date IS NULL OR "
+                        "f.youtube_start_date <= (now() AT TIME ZONE a.timezone)::date) END "
                         "FROM clipper.account_creator_flow f JOIN clipper.account a USING (account_id) "
-                        "WHERE f.account_id = %s AND f.creator_id = %s AND f.platform = %s",
-                        (account_id, creator_id, platform),
+                        "WHERE f.account_id = %s AND f.creator_id = %s",
+                        (platform, account_id, creator_id),
                     )
                     flow = cursor.fetchone()
                     if flow is None or not flow[0]:
                         raise RuntimeError(f"The {platform} flow for creator {creator_id} is not enabled.")
                 cursor.execute(
-                    "SELECT run_id FROM clipper.run WHERE account_id = %s "
+                    "SELECT run_id FROM clipper.clip WHERE account_id = %s AND creator_id = %s "
                     "AND run_id <> %s AND stage = ANY(%s) LIMIT 1",
-                    (account_id, run_id, list(WORKING_STAGES)),
+                    (account_id, creator_id, run_id, list(WORKING_STAGES)),
                 )
                 if cursor.fetchone() is not None:
-                    raise RuntimeError(f"Account {account_id} already has active pipeline work.")
+                    raise RuntimeError(f"Creator {creator_id} already has active pipeline work for {account_id}.")
                 cursor.execute(
-                    "UPDATE clipper.run SET stage = 'source', "
+                    "UPDATE clipper.clip SET stage = 'source', "
                     "execution_owner = %s, updated_at = now() "
                     "WHERE run_id = %s AND stage = 'queued' AND execution_owner IS NULL",
                     (owner, run_id),
@@ -104,7 +107,8 @@ def assert_stage_owner(run_id: str, owner: str, stage: str) -> None:
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT execution_owner, stage FROM clipper.run WHERE run_id = %s FOR UPDATE",
+                    "SELECT execution_owner, stage FROM clipper.clip "
+                    "WHERE run_id = %s AND stage <> 'rejected' FOR UPDATE",
                     (run_id,),
                 )
                 row = cursor.fetchone()

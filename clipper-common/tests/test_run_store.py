@@ -43,7 +43,7 @@ class PublishGuardTests(unittest.TestCase):
         self.cursor.fetchone.side_effect = [None, (1,)]
         with self.assertRaisesRegex(RuntimeError, "already been published"):
             run_store.begin_publish("sample", "run", "a" * 64, "clip", "/queue/item")
-        self.assertFalse(any("UPDATE clipper.run" in statement for statement in self.statements()))
+        self.assertFalse(any("UPDATE clipper.clip" in statement for statement in self.statements()))
 
 
 if __name__ == "__main__":

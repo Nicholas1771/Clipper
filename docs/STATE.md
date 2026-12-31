@@ -33,7 +33,7 @@ Changes apply to the next task that loads them. An existing day plan is not rebu
 
 ```sql
 UPDATE clipper.account SET youtube_account_name = NULL WHERE account_id = 'ACCOUNT_ID';
-UPDATE clipper.account_creator SET lookback_hours = 48, minimum_view_count = 10000
+UPDATE clipper.creator SET lookback_hours = 48, minimum_view_count = 10000
  WHERE account_id = 'ACCOUNT_ID' AND creator_id = 'CREATOR_ID';
 UPDATE clipper.app_settings SET alert_email_to = 'you@example.com';
 ```
@@ -69,13 +69,11 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | `platform_start_date` | `date?` | First day of scheduling; null until activated |
 | `create_datetime_utc` | `timestamp` | Registration time, UTC |
 
-**`account_creator`**: the creators each account posts. Key: `account_id`, `creator_id`.
+**`creator`**: creator-level state shared by every account attached to that creator. Key: `creator_id`.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `streamer_name`, `streamer_hashtag` | `text` | Used in captions and titles |
-| `instagram_posts_per_day` | `smallint` | Daily Instagram posts |
-| `youtube_posts_per_day` | `double precision` | Daily YouTube posts; fractions need ranked sourcing |
 | `source_hashtags` | `text[]` | TikTok hashtags searched |
 | `keyword_filter` | `text?` | Required keyword |
 | `lookback_hours`, `minimum_view_count` | `integer` | Candidate filters |
@@ -84,7 +82,7 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | `kick_branding_path` | `text?` | Overlay under `clipper-editor/overlays/kick`; null adds none |
 | `create_datetime_utc` | `timestamp` | Added time, UTC |
 
-**`account_creator_flow`**: typed activation state per account, creator and platform. Key: `account_id`, `creator_id`, `platform`. `enabled` removes or adds that quota at runtime, and `start_date` delays an enabled flow until that local calendar day. Disabling skips future unclaimed `pending` or `queued` runs; a working run cannot be disabled.
+**`account_creator_flow`**: one pipeline state row per account and creator. Key: `account_id`, `creator_id`. It stores both platform quotas, `instagram_enabled` / `youtube_enabled`, their local `*_start_date`, and the candidate cache. Disabling one platform skips its future unclaimed `pending` or `queued` runs; a working run cannot be disabled.
 
 ## Host settings
 
@@ -106,11 +104,11 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | Table | Key | Contents |
 |---|---|---|
 | `clip` | `id`; one non-rejected row per `run_id` and per `(account_id, local_date, slot_key)` | Every [run](PIPELINE.md#runs) and every rejected source clip: `slot_at`, `kind`, `platform`, `stage`, `rejection_reason`, `creator_id`, `creator_name`, `queue_run_dir`, `source_clip_id`, `source_url`, `source_account_name`, `source_clip_view_count`, `source_likes`, `source_shares`, `source_comments`, `source_saves`, `source_clip_age_hours`, `viral_score`, `post_id`, `post_url`, `published_at`, `post_view_count`, `post_views_checked_at`, `error`, `execution_owner` |
+| `account_creator_flow` | `account_id`, `creator_id` | Account/creator pipeline quotas, enablement, start dates and candidate cache |
 | `platform_daily_plans` | `account_id`, `platform`, `local_date` | `timezone_name`, `plan` |
-| `candidate_caches` | `account_id`, `creator_id` | Search results not yet used |
 | `admin_audit` | `id` | Admin-only before/after record for account, creator and flow changes |
 
-The view `run` is `clip` without the rejected rows. A source clip is on at most one sourced run per account. Removing a creator removes its candidate cache, not its clip history.
+Run queries use `clip WHERE stage <> 'rejected'`; there is no duplicate `run` view. A source clip is on at most one sourced run per account. Removing a creator flow removes its candidate cache, not clip history.
 
 ## Reports and upkeep
 
@@ -119,6 +117,5 @@ The view `run` is `clip` without the rejected rows. A source clip is on at most 
 | `reporting_apify` | Search usage (`results` is successful pages; the name predates Litescrape) |
 | `reporting_gemini` | Gemini calls, tokens and cost |
 | `retention_policies` | Cleanup periods, see [DAGS.md](DAGS.md#clipper_cleanup) |
-| `fixed_costs` | Daily costs not metered per call, for the [dashboard](DASHBOARD.md) |
 
 The view `ai_costs` gives CAD cost per AI call. Times and amounts stored as `text` in the reporting tables are not PostgreSQL date or numeric types.

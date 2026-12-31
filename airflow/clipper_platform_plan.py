@@ -120,7 +120,7 @@ def persist_platform_plan(plan: dict[str, Any]) -> dict[str, Any]:
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT 1 FROM clipper.run "
+                    "SELECT 1 FROM clipper.clip "
                     "WHERE account_id = %s AND local_date = %s "
                     "AND slot_key NOT LIKE 'instagram-%%' "
                     "AND slot_key NOT LIKE 'youtube-%%' "
@@ -170,7 +170,8 @@ def persist_platform_plan(plan: dict[str, Any]) -> dict[str, Any]:
                     if cursor.rowcount == 0:
                         cursor.execute(
                             "SELECT account_id, local_date, slot_key, slot_at, kind, platform, "
-                            "creator_id, creator_name FROM clipper.run WHERE run_id = %s",
+                            "creator_id, creator_name FROM clipper.clip "
+                            "WHERE run_id = %s AND stage <> 'rejected'",
                             (slot["run_id"],),
                         )
                         existing = cursor.fetchone()

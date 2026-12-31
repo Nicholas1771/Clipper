@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -32,18 +32,30 @@ class PlatformSchedulerTests(unittest.TestCase):
             self.assertEqual([], scheduler.dispatch_one("sample", "instagram", self.now))
         self.assertFalse(any(call.args[0].startswith("UPDATE") for call in self.cursor.execute.call_args_list))
 
-    def test_active_other_platform_blocks_dispatch(self):
-        self.cursor.fetchone.side_effect = [None, ("other", "youtube-000", "source")]
+    def test_active_other_creator_does_not_block_a_new_creator(self):
+        self.cursor.fetchone.return_value = None
+        self.cursor.fetchall.side_effect = [
+            [("one", "youtube-000", "youtube-000", "source", "youtube")],
+            [("sample-instagram-000", self.now)],
+        ]
+        self.cursor.rowcount = 1
         with patch.object(scheduler, "connect_state_db", return_value=self.connection):
-            self.assertEqual([], scheduler.dispatch_one("sample", "instagram", self.now))
+            self.assertEqual(
+                [{"run_id": "sample-instagram-000"}],
+                scheduler.dispatch_one("sample", "instagram", self.now),
+            )
         updates = [call.args[0] for call in self.cursor.execute.call_args_list if call.args[0].startswith("UPDATE")]
-        self.assertEqual(1, len(updates))
+        self.assertEqual(2, len(updates))
         self.assertIn("stage='skipped'", updates[0])
         self.assertIn("execution_owner IS NULL", updates[0])
         self.assertIn("'pending','queued'", updates[0])
 
     def test_queued_same_platform_is_returned_for_recovery(self):
-        self.cursor.fetchone.side_effect = [None, ("sample-instagram-000", "instagram-000", "queued")]
+        self.cursor.fetchone.return_value = None
+        self.cursor.fetchall.side_effect = [
+            [("one", "sample-instagram-000", "instagram-000", "queued", "instagram")],
+            [],
+        ]
         with patch.object(scheduler, "connect_state_db", return_value=self.connection):
             self.assertEqual(
                 [{"run_id": "sample-instagram-000"}],
@@ -51,13 +63,28 @@ class PlatformSchedulerTests(unittest.TestCase):
             )
 
     def test_dispatches_only_one_matching_platform_slot(self):
-        self.cursor.fetchone.side_effect = [None, None, ("sample-instagram-000",)]
+        self.cursor.fetchone.return_value = None
+        self.cursor.fetchall.side_effect = [[], [("sample-instagram-000", self.now)]]
         self.cursor.rowcount = 1
         with patch.object(scheduler, "connect_state_db", return_value=self.connection):
             result = scheduler.dispatch_one("sample", "instagram", self.now)
         self.assertEqual([{"run_id": "sample-instagram-000"}], result)
         selects = [call for call in self.cursor.execute.call_args_list if "slot_key LIKE" in call.args[0]]
         self.assertTrue(all(call.args[1][1] == "instagram-%" for call in selects))
+
+    def test_dispatches_one_slot_per_unblocked_creator(self):
+        self.cursor.fetchone.return_value = None
+        self.cursor.fetchall.side_effect = [
+            [],
+            [
+                ("one-000", self.now),
+                ("two-000", self.now + timedelta(seconds=1)),
+            ],
+        ]
+        self.cursor.rowcount = 1
+        with patch.object(scheduler, "connect_state_db", return_value=self.connection):
+            result = scheduler.dispatch_one("sample", "instagram", self.now)
+        self.assertEqual([{"run_id": "one-000"}, {"run_id": "two-000"}], result)
 
     def test_other_platform_is_rejected(self):
         with patch.object(scheduler, "connect_state_db") as connect:

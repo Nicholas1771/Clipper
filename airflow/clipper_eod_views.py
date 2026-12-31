@@ -58,7 +58,7 @@ def load_posts(accounts: list[str], cutoff: datetime) -> tuple[dict[str, Post], 
         with connection.cursor() as cursor:
             cursor.execute(
                 "SELECT account_id, run_id, post_id, post_url, source_clip_id, creator_name, published_at, "
-                "post_view_count, post_views_checked_at FROM clipper.run "
+                "post_view_count, post_views_checked_at FROM clipper.clip "
                 "WHERE account_id = ANY(%s) AND stage = 'published' AND platform = 'instagram' "
                 "AND published_at >= %s",
                 (accounts, datetime.combine(month_start, time.min, REPORT_TZ)),
@@ -87,7 +87,7 @@ def save_posts(posts: list[Post]) -> None:
         with connection, connection.cursor() as cursor:
             for post in posts:
                 cursor.execute(
-                    "UPDATE clipper.run SET post_view_count = %s, post_views_checked_at = %s, updated_at = now() "
+                    "UPDATE clipper.clip SET post_view_count = %s, post_views_checked_at = %s, updated_at = now() "
                     "WHERE run_id = %s AND (post_views_checked_at IS NULL OR post_views_checked_at <= %s)",
                     (post.views, post.checked_at, post.run_id, post.checked_at),
                 )

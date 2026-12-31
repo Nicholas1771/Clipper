@@ -120,8 +120,7 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timezone"):
             admin.account_payload({**account, "timezone": "Not/AZone"})
         creator = {
-            "account_id": "sample", "creator_id": "one", "streamer_name": "One", "streamer_hashtag": "one",
-            "instagram_posts_per_day": 2, "youtube_posts_per_day": 0, "source_hashtags": ["one"],
+            "creator_id": "one", "streamer_name": "One", "streamer_hashtag": "one", "source_hashtags": ["one"],
             "keyword_filter": None, "lookback_hours": 48, "minimum_view_count": 1000,
             "download_video_files": True, "authorized_download_profiles": ["profile"],
             "require_source_kick_branding": True, "kick_branding_path": None,
@@ -133,15 +132,16 @@ class DashboardTests(unittest.TestCase):
         cursor.fetchone.side_effect = [
             ({"enabled": True},),
             None,
-            ("sample", "creator", "instagram", False, None, None),
+            ("sample", "creator", 1, 0, False, False, None, None),
         ]
         admin.save_flow(cursor, "admin", {
-            "account_id": "sample", "creator_id": "creator", "platform": "instagram",
-            "enabled": False, "start_date": None,
+            "account_id": "sample", "creator_id": "creator", "instagram_posts_per_day": 1,
+            "youtube_posts_per_day": 0, "instagram_enabled": False, "youtube_enabled": False,
+            "instagram_start_date": None, "youtube_start_date": None,
         })
         statements = [call.args[0] for call in cursor.execute.call_args_list]
         self.assertTrue(any("UPDATE clipper.clip SET stage = 'skipped'" in statement for statement in statements))
-        self.assertFalse(any("UPDATE clipper.run " in statement for statement in statements))
+        self.assertFalse(any("FROM clipper.run" in statement for statement in statements))
 
 
 if __name__ == "__main__":

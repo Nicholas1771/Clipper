@@ -32,7 +32,6 @@ from clipper_state import (
     reset_queued_clip_run,
     source_retry_is_safe,
 )
-from common.run_store import ACTIVE_STAGES
 from clipper_pipeline_setup import (
     PLATFORMS,
     SHARED_SCHEDULER_DAG_ID,
@@ -101,22 +100,12 @@ def youtube_preparation_due(account: str, **context: Any) -> list[dict[str, obje
             if platform_is_stopped(cursor, account, "youtube"):
                 return []
             cursor.execute(
-                "SELECT slot_key, stage FROM clipper.run "
-                "WHERE account_id=%s AND stage = ANY(%s) "
-                "ORDER BY slot_at, run_id LIMIT 1",
-                (account, list(ACTIVE_STAGES)),
+                "SELECT 1 FROM clipper.clip WHERE account_id=%s AND slot_key LIKE 'youtube-%%' "
+                "AND stage IN ('pending', 'queued') AND slot_at <= now() LIMIT 1",
+                (account,),
             )
-            active = cursor.fetchone()
-            if active and (active[1] != "queued" or not active[0].startswith("youtube-")):
+            if cursor.fetchone() is None:
                 return []
-            if active is None:
-                cursor.execute(
-                    "SELECT 1 FROM clipper.run WHERE account_id=%s AND slot_key LIKE 'youtube-%%' "
-                    "AND stage='pending' AND slot_at <= now() LIMIT 1",
-                    (account,),
-                )
-                if cursor.fetchone() is None:
-                    return []
     finally:
         connection.close()
     tick = context["dag_run"].run_id
@@ -464,8 +453,10 @@ def make_pipeline(account: str, platform: str) -> DAG:
         catchup=False,
         params={"creator_id": Param("", type="string", description="Creator for a manual standalone clip.")},
         default_args={"owner": "clipper", "retries": 0, "on_failure_callback": capture_task_failure},
-        max_active_runs=1,
-        max_active_tasks=1,
+        # Runs are independent per account/creator; the worker pool still controls
+        # actual CPU concurrency.
+        max_active_runs=32,
+        max_active_tasks=32,
         dagrun_timeout=timedelta(hours=2, minutes=10),
         on_failure_callback=mark_failed,
         tags=["clipper", account, platform, "publishing"],
