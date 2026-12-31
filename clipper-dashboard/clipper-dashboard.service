@@ -1,0 +1,30 @@
+[Unit]
+Description=Clipper read-only dashboard
+After=postgresql.service
+
+[Service]
+User=clipperweb
+Group=clipperweb
+WorkingDirectory=/opt/clipper-dashboard
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m clipdashboard.server
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET
+# Localhost only: no internet, and no access to the instance's AWS credentials.
+IPAddressDeny=any
+IPAddressAllow=localhost
+# Public traffic must not starve publishing or push the instance past its free CPU baseline.
+CPUQuota=25%
+MemoryMax=200M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

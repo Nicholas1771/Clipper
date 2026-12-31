@@ -1,0 +1,26 @@
+[Unit]
+Description=Apache Airflow local UI for Clipper operations
+After=postgresql.service airflow-scheduler.service
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=airflow
+Group=airflow
+WorkingDirectory=/var/lib/airflow
+EnvironmentFile=/etc/default/airflow
+ExecStart=/var/lib/airflow/venv/bin/airflow webserver
+Restart=on-failure
+RestartSec=30
+Nice=10
+OOMScoreAdjust=500
+MemoryMax=384M
+MemorySwapMax=256M
+CPUWeight=20
+NoNewPrivileges=true
+IPAddressDeny=any
+IPAddressAllow=localhost
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

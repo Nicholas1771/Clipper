@@ -1,0 +1,14 @@
+{
+	admin off
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 10s
+			idle 60s
+		}
+	}
+}
+
+__HOST__ {
+	reverse_proxy 127.0.0.1:8050
+}

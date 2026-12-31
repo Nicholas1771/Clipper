@@ -1,0 +1,60 @@
+-- Read-only access for the public dashboard. Never grant credential_state or app_settings
+-- (host settings include the alert email addresses).
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'clipperweb') THEN
+        CREATE ROLE clipperweb LOGIN;
+    END IF;
+END $$;
+ALTER ROLE clipperweb CONNECTION LIMIT 6;
+ALTER ROLE clipperweb SET default_transaction_read_only = on;
+ALTER ROLE clipperweb SET statement_timeout = '5s';
+
+-- Costs that are not metered per call. Edit usd_per_day when the AWS bill changes.
+CREATE TABLE IF NOT EXISTS clipper.fixed_costs (
+    item text PRIMARY KEY,
+    usd_per_day numeric NOT NULL CHECK (usd_per_day >= 0),
+    start_date date NOT NULL
+);
+INSERT INTO clipper.fixed_costs (item, usd_per_day, start_date)
+VALUES ('AWS server, disk, IP and snapshots', 0.22, '2026-10-10')
+ON CONFLICT (item) DO NOTHING;
+
+-- Calls recorded without a cost are priced here: refused prompts at zero, the few with no usable
+-- response at the average of similar calls (flagged as estimated).
+CREATE OR REPLACE VIEW clipper.ai_costs AS
+WITH priced AS (
+    SELECT *, CASE
+        WHEN cost_usd IS NOT NULL THEN cost_usd::numeric
+        WHEN actual_model = 'gemini-3.5-flash-lite' AND unknown_reason = 'unpriced model'
+             AND (usage_json::jsonb ? 'candidatesTokenCount' OR usage_json::jsonb ? 'thoughtsTokenCount') THEN (
+            (COALESCE((usage_json::jsonb ->> 'promptTokenCount')::numeric, 0)
+                 - COALESCE((usage_json::jsonb ->> 'cachedContentTokenCount')::numeric, 0)) * 0.30
+            + COALESCE((usage_json::jsonb ->> 'cachedContentTokenCount')::numeric, 0) * 0.03
+            + (COALESCE((usage_json::jsonb ->> 'candidatesTokenCount')::numeric, 0)
+                 + COALESCE((usage_json::jsonb ->> 'thoughtsTokenCount')::numeric, 0)) * 2.50
+        ) / 1000000
+        -- Input only and nothing generated: Gemini refused the request, which it does not bill.
+        WHEN usage_json::jsonb ->> 'totalTokenCount' = usage_json::jsonb ->> 'promptTokenCount'
+             AND finish_reason <> 'SAFETY' THEN 0
+    END AS usd
+    FROM clipper.reporting_gemini
+), averages AS (
+    SELECT actual_model, stage, avg(usd) AS usd FROM priced WHERE usd > 0 GROUP BY 1, 2
+)
+SELECT p.account_id, p.creator, p.occurred_at::timestamptz AS occurred_at, p.actual_model AS model, p.stage,
+       COALESCE(p.usd, a.usd) * p.fx_rate::numeric AS cost_cad,
+       p.usd IS NULL AS estimated
+FROM priced p LEFT JOIN averages a USING (actual_model, stage);
+
+GRANT USAGE ON SCHEMA clipper TO clipperweb;
+-- Listed one by one so that a new table is never published by accident.
+GRANT SELECT ON
+    clipper.account, clipper.account_creator, clipper.attempted_candidates,
+    clipper.candidate_caches, clipper.clip_runs, clipper.eod_reports,
+    clipper.eod_top_posts, clipper.platform_daily_plans, clipper.platform_notifications,
+    clipper.publish_intents, clipper.publish_reconciliations, clipper.reporting_apify, clipper.reporting_gemini,
+    clipper.reporting_posts, clipper.reporting_tracking, clipper.retention_policies,
+    clipper.run_queue_state, clipper.run_stage_state, clipper.seen_history,
+    clipper.youtube_replay_state, clipper.fixed_costs, clipper.ai_costs
+TO clipperweb;

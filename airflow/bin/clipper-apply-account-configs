@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /home/ubuntu/venv/bin/python /opt/clipper/airflow/apply_account_configs.py "$@"

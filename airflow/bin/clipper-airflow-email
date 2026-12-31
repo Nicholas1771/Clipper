@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (($# != 0)); then
+  echo "This command does not accept arguments." >&2
+  exit 2
+fi
+
+exec /usr/bin/systemd-run \
+  --quiet --wait --pipe --collect \
+  --unit="clipper-airflow-email-$$" \
+  --property=User=ubuntu \
+  --property=Group=ubuntu \
+  --property=RuntimeMaxSec=80 \
+  --property=NoNewPrivileges=true \
+  --property=PrivateTmp=true \
+  /home/ubuntu/venv/bin/python /home/ubuntu/Clipper/airflow/clipper_send_email.py

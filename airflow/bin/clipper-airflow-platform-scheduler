@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (($# != 3)) || [[ ! "$1" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]] || \
+   [[ ! "$2" =~ ^(instagram|youtube)$ ]] || [[ ! "$3" =~ ^(generate|dispatch)$ ]]; then
+  echo "Usage: clipper-airflow-platform-scheduler <account-id> <instagram|youtube> <generate|dispatch>" >&2
+  exit 2
+fi
+
+runtime_name="clipper-airflow-schedule-$1-$2-$$"
+exec /usr/bin/systemd-run \
+  --quiet --wait --pipe --collect \
+  --unit="$runtime_name" \
+  --property=User=ubuntu \
+  --property=Group=ubuntu \
+  --property=RuntimeMaxSec=900 \
+  --property=NoNewPrivileges=true \
+  --property=PrivateTmp=true \
+  /home/ubuntu/venv/bin/python /home/ubuntu/Clipper/airflow/clipper_platform_scheduler.py "$1" "$2" "$3"

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (($# != 3)); then
+  echo "Usage: clipper-airflow-adhoc <account-id> <creator-id> <platform>" >&2
+  exit 2
+fi
+
+account_id=$1
+creator_id=$2
+platform=$3
+if [[ ! "$account_id" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]]; then
+  echo "Invalid account identifier." >&2
+  exit 2
+fi
+if [[ ! "$creator_id" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]]; then
+  echo "Invalid creator identifier." >&2
+  exit 2
+fi
+if [[ ! "$platform" =~ ^(instagram|youtube)$ ]]; then
+  echo "Platform must be instagram or youtube." >&2
+  exit 2
+fi
+
+repo_root=/home/ubuntu/Clipper
+unit_suffix="$(/usr/bin/python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+
+exec /usr/bin/systemd-run \
+  --quiet --wait --pipe --collect \
+  --unit="clipper-airflow-adhoc-$unit_suffix" \
+  --property=User=ubuntu \
+  --property=Group=ubuntu \
+  --property=RuntimeMaxSec=60 \
+  --property=NoNewPrivileges=true \
+  --property=PrivateTmp=true \
+  /home/ubuntu/venv/bin/python "$repo_root/airflow/clipper_adhoc.py" \
+  "$@"

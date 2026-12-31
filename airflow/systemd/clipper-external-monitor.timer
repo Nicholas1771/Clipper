@@ -1,0 +1,11 @@
+[Unit]
+Description=Publish Clipper external health metrics every minute
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=clipper-external-monitor.service
+
+[Install]
+WantedBy=timers.target

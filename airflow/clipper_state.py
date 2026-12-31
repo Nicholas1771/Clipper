@@ -1,0 +1,811 @@
+from __future__ import annotations
+
+import math
+import hashlib
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+from typing import Any
+from datetime import date, datetime, timedelta, timezone
+import uuid
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+# Late starts are allowed because one worker processes every account's runs in turn.
+SLOT_GRACE = timedelta(minutes=45)
+
+ACCOUNT_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
+CREATOR_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
+ACCOUNT_NAME_PATTERN = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9 _.-]{0,79}\Z")
+SCHEDULE_KEYS = (
+    "instagram_start_hour",
+    "instagram_end_hour",
+    "youtube_start_hour",
+    "youtube_end_hour",
+    "min_gap_minutes",
+)
+OPTIONAL_TEXT_COLUMNS = (
+    "instagram_user_id",
+    "instagram_caption_file",
+    "instagram_cover_image",
+    "caption_prefix",
+    "queue_dir",
+    "s3_key_prefix",
+)
+COLUMN_DEFAULTS = {"youtube_privacy_status": "public", "youtube_category_id": "24"}
+REQUIRED_CONFIG_KEYS = (
+    "account_id",
+    "instagram_account_name",
+    "youtube_account_name",
+    "timezone",
+    *SCHEDULE_KEYS,
+    "creators",
+)
+# The configurable columns of clipper.account; status and timestamps are managed separately.
+ACCOUNT_COLUMNS = (
+    "account_id",
+    "instagram_account_name",
+    "youtube_account_name",
+    "timezone",
+    *SCHEDULE_KEYS,
+    "source_youtube_from_instagram_ranked",
+    *OPTIONAL_TEXT_COLUMNS,
+    *COLUMN_DEFAULTS,
+)
+REQUIRED_CREATOR_KEYS = (
+    "creator_id",
+    "streamer_name",
+    "streamer_hashtag",
+    "instagram_posts_per_day",
+    "youtube_posts_per_day",
+    "source_hashtags",
+    "lookback_hours",
+    "minimum_view_count",
+    "require_source_kick_branding",
+)
+CREATOR_COLUMNS = (
+    *REQUIRED_CREATOR_KEYS,
+    "keyword_filter",
+    "download_video_files",
+    "authorized_download_profiles",
+    "kick_branding_path",
+)
+ACCOUNT_SELECT = (
+    f"SELECT {', '.join('a.' + column for column in ACCOUNT_COLUMNS)}, "
+    f"(SELECT json_agg(row_to_json(c) ORDER BY c.creator_id) FROM (SELECT {', '.join(CREATOR_COLUMNS)} "
+    "FROM clipper.account_creator WHERE account_id = a.account_id) AS c) AS creators, a.status "
+    "FROM clipper.account AS a"
+)
+# Provisioned accounts: they have DAGs and can be stopped and started.
+PROVISIONED_STATUSES = ("active", "paused")
+
+
+def is_platform_run(slot_key: str) -> bool:
+    return slot_key.startswith(("instagram-", "youtube-", "platform-adhoc-"))
+
+
+def _platform_worker_units_inactive(account_id: str, run_id: str) -> bool:
+    digest = hashlib.sha256(run_id.encode()).hexdigest()[:16]
+    for stage in ("source", "ai", "editor", "publisher"):
+        unit = f"clipper-airflow-stage-{account_id}-{digest}-{stage}.service"
+        result = subprocess.run(
+            ["/usr/bin/systemctl", "show", unit, "--property=LoadState", "--property=ActiveState", "--no-pager"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        if result.returncode != 0 and values.get("LoadState") != "not-found":
+            raise RuntimeError(f"Could not inspect worker unit {unit}.")
+        if values.get("LoadState") not in {"loaded", "not-found"} or values.get("ActiveState") not in {"inactive", "failed"}:
+            return False
+    return True
+
+
+def source_retry_is_safe(run_id: str, account_id: str, platform: str) -> bool:
+    if not isinstance(run_id, str) or not re.fullmatch(r"[a-z0-9_-]{1,250}", run_id):
+        raise ValueError("Invalid clip run identifier.")
+    if not isinstance(account_id, str) or not ACCOUNT_ID_PATTERN.fullmatch(account_id):
+        raise ValueError("Invalid account identifier.")
+    if platform not in {"instagram", "youtube"}:
+        raise ValueError("Invalid platform.")
+    connection = connect_state_db()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                lock_account_controls(cursor)
+                cursor.execute(
+                    "SELECT account_id, platforms, slot_key, status, execution_owner "
+                    "FROM clipper.clip_runs WHERE run_id=%s FOR UPDATE",
+                    (run_id,),
+                )
+                row = cursor.fetchone()
+                if row is None:
+                    return False
+                account, platforms, slot_key, status, owner = row
+                if (
+                    account != account_id
+                    or platforms != [platform]
+                    or not is_platform_run(slot_key)
+                    or status != "queued"
+                    or owner is not None
+                ):
+                    return False
+                return _platform_worker_units_inactive(account_id, run_id)
+    finally:
+        connection.close()
+
+
+def finalize_failed_platform_run(run_id: str, owner: str, *, dag_run_id: str | None = None) -> bool:
+    if not isinstance(run_id, str) or not re.fullmatch(r"[a-z0-9_-]{1,250}", run_id):
+        raise ValueError("Invalid clip run identifier.")
+    if not isinstance(owner, str) or not re.fullmatch(r"[a-f0-9]{64}", owner):
+        raise ValueError("Invalid pipeline execution owner.")
+    connection = connect_state_db()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                lock_account_controls(cursor)
+                cursor.execute(
+                    "SELECT account_id, slot_key, status, execution_owner, stage FROM clipper.clip_runs "
+                    "WHERE run_id=%s FOR UPDATE",
+                    (run_id,),
+                )
+                row = cursor.fetchone()
+                if row is None:
+                    raise ValueError("Clip run does not exist.")
+                account, slot_key, status, existing_owner, stage = row
+                if not isinstance(account, str) or not ACCOUNT_ID_PATTERN.fullmatch(account):
+                    raise RuntimeError("The pipeline run has an invalid account identifier.")
+                if is_platform_run(slot_key) and status == "queued" and existing_owner is None:
+                    # Never claimed, so nothing ran. Release it or it blocks every later slot for the account.
+                    if dag_run_id != run_id and not slot_key.startswith("platform-adhoc-"):
+                        return False
+                    cursor.execute(
+                        "UPDATE clipper.clip_runs SET status='failed', error=%s, updated_at=now() "
+                        "WHERE run_id=%s AND status='queued' AND execution_owner IS NULL",
+                        ("Airflow execution failed before the run was claimed.", run_id),
+                    )
+                    return cursor.rowcount == 1
+                if not is_platform_run(slot_key) or existing_owner != owner or status not in {"running", "publishing"}:
+                    return False
+                if not _platform_worker_units_inactive(account, run_id):
+                    raise RuntimeError("The pipeline worker is still active; its run was not changed.")
+                final_status = (
+                    "success" if status == "publishing" and stage == "publisher_confirmed"
+                    else "publish_uncertain" if status == "publishing"
+                    else "failed"
+                )
+                cursor.execute(
+                    "UPDATE clipper.clip_runs SET status=%s, error=%s, updated_at=now() "
+                    "WHERE run_id=%s AND status=%s AND execution_owner=%s",
+                    (final_status, "Airflow execution failed after its worker stopped; inspect logs before recovery.",
+                     run_id, status, owner),
+                )
+                if cursor.rowcount != 1:
+                    raise RuntimeError("The pipeline run changed while finalizing its failed execution.")
+                return True
+    finally:
+        connection.close()
+
+
+def _require_int(value: Any, name: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be an integer from {minimum} to {maximum}.")
+    return value
+
+
+def _require_text(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip() or any(char in value for char in "\r\n\0"):
+        raise ValueError(f"{name} must be a non-empty, single-line string.")
+    return value.strip()
+
+
+def overlay_asset_path(repo_root: Path, relative: Path) -> Path:
+    return (repo_root / relative).resolve()
+
+
+def _optional_text(value: Any, name: str) -> str | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return _require_text(value, name)
+
+
+def _require_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean.")
+    return value
+
+
+def _require_list(value: Any, name: str) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError(f"{name} must be a list.")
+    items = [_require_text(item, name) for item in value]
+    if any("," in item for item in items):
+        raise ValueError(f"{name} entries must not contain commas.")
+    return items
+
+
+def _require_branding_asset(value: str, name: str, repo_root: Path | None, require_assets: bool) -> None:
+    overlay = Path(value)
+    if (overlay.is_absolute() or ".." in overlay.parts
+            or overlay.parts[:3] != ("clipper-editor", "overlays", "kick")):
+        raise ValueError(f"{name} must be a repository-relative overlay path.")
+    if require_assets and repo_root is not None:
+        resolved_root = repo_root.resolve()
+        overlay_path = overlay_asset_path(resolved_root, overlay)
+        if resolved_root not in overlay_path.parents or not overlay_path.is_file():
+            raise ValueError(f"Overlay asset does not exist inside the repository: {overlay}.")
+
+
+def youtube_selection_mode(config: dict[str, Any]) -> str:
+    """instagram_top replays ranked Instagram clips; shared sources new ones, like Instagram."""
+    ranked = (config["source_youtube_from_instagram_ranked"]
+              and config["instagram_account_name"] and config["youtube_account_name"])
+    return "instagram_top" if ranked else "shared"
+
+
+def effective_creators(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Creators as they run: no quota for a platform without an account."""
+    mode = youtube_selection_mode(config)
+    result = []
+    for creator in config["creators"]:
+        instagram = creator["instagram_posts_per_day"] if config["instagram_account_name"] else 0
+        youtube = creator["youtube_posts_per_day"] if config["youtube_account_name"] else 0.0
+        if mode == "shared":
+            # Fractions remain only when ranked sourcing fell back because there is no Instagram account.
+            youtube = float(math.ceil(youtube))
+        settings = {
+            "STREAMER_NAME": creator["streamer_name"],
+            "STREAMER_HASHTAG": creator["streamer_hashtag"],
+            "SOURCE_HASHTAG": ",".join(creator["source_hashtags"]),
+            "KEYWORD_FILTER": creator["keyword_filter"] or "",
+            "LOOKBACK_HOURS": str(creator["lookback_hours"]),
+            "MINIMUM_VIEW_COUNT": str(creator["minimum_view_count"]),
+            "DOWNLOAD_VIDEO_FILES": "true" if creator["download_video_files"] else "false",
+            "AUTHORIZED_DOWNLOAD_PROFILES": ",".join(creator["authorized_download_profiles"]),
+            "REQUIRE_SOURCE_KICK_BRANDING": "true" if creator["require_source_kick_branding"] else "false",
+        }
+        if creator["kick_branding_path"]:
+            settings["OVERLAY_IMAGE_PATH"] = creator["kick_branding_path"]
+        result.append({
+            "id": creator["creator_id"],
+            "instagram_posts_per_day": instagram,
+            "youtube_posts_per_day": youtube,
+            "settings": settings,
+        })
+    return result
+
+
+def _validate_creator(
+    item: Any, label: str, *, fractions_allowed: bool, repo_root: Path | None, require_assets: bool,
+) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        raise ValueError(f"{label} must be an object.")
+    unknown = set(item) - set(CREATOR_COLUMNS)
+    missing = set(REQUIRED_CREATOR_KEYS) - set(item)
+    if unknown:
+        raise ValueError(f"Unsupported {label} keys: {', '.join(sorted(unknown))}.")
+    if missing:
+        raise ValueError(f"Missing {label} keys: {', '.join(sorted(missing))}.")
+    creator_id = _require_text(item["creator_id"], f"{label}.creator_id").lower()
+    if not CREATOR_ID_PATTERN.fullmatch(creator_id):
+        raise ValueError(f"{label}.creator_id must use lowercase letters, digits, underscores, or hyphens.")
+    youtube = item["youtube_posts_per_day"]
+    if isinstance(youtube, bool) or not isinstance(youtube, (int, float)):
+        raise ValueError(f"{label}.youtube_posts_per_day must be a non-negative number.")
+    youtube = float(youtube)
+    if not math.isfinite(youtube) or not 0 <= youtube <= 100:
+        raise ValueError(f"{label}.youtube_posts_per_day must be a finite number from 0 to 100.")
+    if not fractions_allowed and not youtube.is_integer():
+        raise ValueError("Fractional YouTube quotas require source_youtube_from_instagram_ranked.")
+    hashtags = _require_list(item["source_hashtags"], f"{label}.source_hashtags")
+    if not hashtags:
+        raise ValueError(f"{label}.source_hashtags must not be empty.")
+    branding = _optional_text(item.get("kick_branding_path"), f"{label}.kick_branding_path")
+    if branding:
+        _require_branding_asset(branding, f"{label}.kick_branding_path", repo_root, require_assets)
+    return {
+        "creator_id": creator_id,
+        "streamer_name": _require_text(item["streamer_name"], f"{label}.streamer_name"),
+        "streamer_hashtag": _require_text(item["streamer_hashtag"], f"{label}.streamer_hashtag"),
+        "instagram_posts_per_day": _require_int(
+            item["instagram_posts_per_day"], f"{label}.instagram_posts_per_day", 0, 100,
+        ),
+        "youtube_posts_per_day": youtube,
+        "source_hashtags": hashtags,
+        "lookback_hours": _require_int(item["lookback_hours"], f"{label}.lookback_hours", 1, 24 * 365),
+        "minimum_view_count": _require_int(
+            item["minimum_view_count"], f"{label}.minimum_view_count", 0, 2**31 - 1,
+        ),
+        "require_source_kick_branding": _require_bool(
+            item["require_source_kick_branding"], f"{label}.require_source_kick_branding",
+        ),
+        "keyword_filter": _optional_text(item.get("keyword_filter"), f"{label}.keyword_filter"),
+        "download_video_files": _require_bool(
+            item.get("download_video_files", False), f"{label}.download_video_files",
+        ),
+        "authorized_download_profiles": _require_list(
+            item.get("authorized_download_profiles", []), f"{label}.authorized_download_profiles",
+        ),
+        "kick_branding_path": branding,
+    }
+
+
+def validate_account_config(
+    payload: Any,
+    *,
+    repo_root: Path | None = None,
+    require_assets: bool = False,
+) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("Account configuration must be a JSON object.")
+    unknown = set(payload) - {*ACCOUNT_COLUMNS, "creators"}
+    missing = set(REQUIRED_CONFIG_KEYS) - set(payload)
+    if unknown:
+        raise ValueError(f"Unsupported account configuration keys: {', '.join(sorted(unknown))}.")
+    if missing:
+        raise ValueError(f"Missing account configuration keys: {', '.join(sorted(missing))}.")
+
+    account_id = _require_text(payload["account_id"], "account_id").lower()
+    if not ACCOUNT_ID_PATTERN.fullmatch(account_id):
+        raise ValueError("account_id must use lowercase letters, digits, underscores, or hyphens.")
+    names = {}
+    for key in ("instagram_account_name", "youtube_account_name"):
+        names[key] = _optional_text(payload[key], key)
+        if names[key] is not None and not ACCOUNT_NAME_PATTERN.fullmatch(names[key]):
+            raise ValueError(f"{key} must be 1-80 letters, digits, spaces, periods, underscores, or hyphens.")
+    ranked = _require_bool(
+        payload.get("source_youtube_from_instagram_ranked", False), "source_youtube_from_instagram_ranked",
+    )
+    timezone = _require_text(payload["timezone"], "timezone")
+    try:
+        ZoneInfo(timezone)
+    except ZoneInfoNotFoundError as error:
+        raise ValueError(f"Unknown IANA timezone: {timezone}.") from error
+
+    schedule = {
+        key: _require_int(payload[key], key, 0 if key != "min_gap_minutes" else 1, 24 if key.endswith("_hour") else 1440)
+        for key in SCHEDULE_KEYS
+    }
+    if schedule["instagram_start_hour"] >= schedule["instagram_end_hour"]:
+        raise ValueError("Instagram schedule end hour must be later than its start hour.")
+    if schedule["youtube_start_hour"] >= schedule["youtube_end_hour"]:
+        raise ValueError("YouTube schedule end hour must be later than its start hour.")
+
+    optional = {}
+    for key in OPTIONAL_TEXT_COLUMNS:
+        value = payload.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            value = str(value)
+        optional[key] = _optional_text(value, key)
+    if names["instagram_account_name"] and not optional["instagram_user_id"]:
+        raise ValueError("instagram_user_id is required when instagram_account_name is set.")
+    queue_dir = optional["queue_dir"]
+    if queue_dir and ("\\" in queue_dir or ".." in PurePosixPath(queue_dir).parts):
+        raise ValueError("queue_dir must be a Linux-compatible path without parent traversal.")
+    defaulted = {
+        key: _require_text(str(payload.get(key) or default), key) for key, default in COLUMN_DEFAULTS.items()
+    }
+    if defaulted["youtube_privacy_status"] not in {"public", "private", "unlisted"}:
+        raise ValueError("youtube_privacy_status must be public, private, or unlisted.")
+
+    creators_payload = payload["creators"]
+    if not isinstance(creators_payload, list) or not creators_payload:
+        raise ValueError("At least one creator must be configured.")
+    creators = sorted(
+        (
+            _validate_creator(
+                item, f"creators[{index}]",
+                fractions_allowed=ranked or not names["youtube_account_name"],
+                repo_root=repo_root, require_assets=require_assets,
+            )
+            for index, item in enumerate(creators_payload)
+        ),
+        key=lambda creator: creator["creator_id"],
+    )
+    if len({creator["creator_id"] for creator in creators}) != len(creators):
+        raise ValueError("Each creator_id must be unique within an account.")
+
+    config = {
+        "account_id": account_id,
+        **names,
+        "source_youtube_from_instagram_ranked": ranked,
+        "timezone": timezone,
+        **schedule,
+        **optional,
+        **defaulted,
+        "creators": creators,
+    }
+    running = effective_creators(config)
+    instagram_quota = sum(creator["instagram_posts_per_day"] for creator in running)
+    youtube_quota = sum(creator["youtube_posts_per_day"] for creator in running)
+    if not (instagram_quota or youtube_quota):
+        raise ValueError("An account needs a positive quota on a platform that has an account name.")
+    if youtube_selection_mode(config) == "instagram_top" and youtube_quota and not instagram_quota:
+        raise ValueError("Ranked YouTube sourcing requires a positive Instagram quota.")
+    return config
+
+
+def connect_state_db():
+    from common import db
+
+    return db.connect()
+
+
+def lock_account_controls(cursor: Any) -> None:
+    cursor.execute("SELECT pg_advisory_xact_lock(%s)", (1129072976,))
+
+
+def account_is_paused(cursor: Any, account_id: str) -> bool:
+    cursor.execute("SELECT status FROM clipper.account WHERE account_id = %s", (account_id,))
+    row = cursor.fetchone()
+    return bool(row and row[0] == "paused")
+
+
+def platform_is_stopped(cursor: Any, account_id: str, platform: str) -> bool:
+    """True when the account is paused or has no account name to publish to on this platform."""
+    if platform not in {"instagram", "youtube"}:
+        raise ValueError("Invalid platform.")
+    cursor.execute(
+        f"SELECT status = 'paused' OR {platform}_account_name IS NULL FROM clipper.account WHERE account_id = %s",
+        (account_id,),
+    )
+    row = cursor.fetchone()
+    return bool(row and row[0])
+
+
+def platform_workflows_active(account_id: str, local_date: date) -> bool:
+    if not ACCOUNT_ID_PATTERN.fullmatch(account_id):
+        raise ValueError("Invalid account identifier.")
+    if not isinstance(local_date, date) or isinstance(local_date, datetime):
+        raise ValueError("A local calendar date is required.")
+    connection = connect_state_db()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT to_regclass('clipper.account')")
+            if cursor.fetchone()[0] is None:
+                raise RuntimeError("PostgreSQL account schema is missing; apply the current Airflow migrations.")
+            cursor.execute(
+                "SELECT platform_start_date <= %s FROM clipper.account WHERE account_id = %s",
+                (local_date, account_id),
+            )
+            row = cursor.fetchone()
+            return bool(row and row[0])
+    finally:
+        connection.close()
+
+
+def set_accounts_paused(account_ids: list[str], paused: bool, *, require_unpaused: bool = False) -> list[str]:
+    if not account_ids or len(set(account_ids)) != len(account_ids):
+        raise ValueError("A nonempty list of unique account IDs is required.")
+    if any(not ACCOUNT_ID_PATTERN.fullmatch(account_id) for account_id in account_ids):
+        raise ValueError("Invalid account identifier.")
+    connection = connect_state_db()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                lock_account_controls(cursor)
+                cursor.execute(
+                    "SELECT account_id FROM clipper.account WHERE account_id = ANY(%s) AND status = 'paused'",
+                    (account_ids,),
+                )
+                already_paused = {row[0] for row in cursor.fetchall()}
+                if require_unpaused and already_paused:
+                    raise RuntimeError("Cannot restart an already stopped account; start it explicitly.")
+                if paused:
+                    cursor.execute(
+                        "SELECT account_id, status FROM clipper.clip_runs "
+                        "WHERE account_id = ANY(%s) AND status IN ('queued', 'running', 'publishing') LIMIT 1",
+                        (account_ids,),
+                    )
+                    active = cursor.fetchone()
+                    if active:
+                        raise RuntimeError(f"Account {active[0]} has {active[1]} work; try again later.")
+                changed = [
+                    account_id for account_id in account_ids
+                    if (account_id in already_paused) != paused
+                ]
+                previous, status = ("active", "paused") if paused else ("paused", "active")
+                for account_id in changed:
+                    cursor.execute(
+                        "UPDATE clipper.account SET status = %s WHERE account_id = %s AND status = %s",
+                        (status, account_id, previous),
+                    )
+                    if cursor.rowcount != 1:
+                        raise RuntimeError(f"Account {account_id} is not {previous}.")
+                return changed
+    finally:
+        connection.close()
+
+
+def create_ad_hoc_clip_run(
+    *,
+    account_id: str,
+    local_date: date,
+    slot_at: datetime,
+    creator_id: str,
+    creator_name: str,
+    platforms: list[str],
+) -> str:
+    if not ACCOUNT_ID_PATTERN.fullmatch(account_id):
+        raise ValueError("Invalid account identifier.")
+    if not CREATOR_ID_PATTERN.fullmatch(creator_id):
+        raise ValueError("Invalid creator identifier.")
+    if not isinstance(local_date, date) or isinstance(local_date, datetime):
+        raise ValueError("A local calendar date is required.")
+    if slot_at.tzinfo is None or slot_at.utcoffset() is None:
+        raise ValueError("A timezone-aware clip start time is required.")
+    if not isinstance(creator_name, str) or not creator_name.strip():
+        raise ValueError("A creator display name is required.")
+    if len(platforms) != 1 or any(platform not in {"instagram", "youtube"} for platform in platforms):
+        raise ValueError("An ad-hoc platform run requires exactly one supported platform.")
+
+    run_suffix = uuid.uuid4().hex
+    kind = "platform-adhoc"
+    run_id = f"{account_id}-{local_date:%Y%m%d}-{kind}-{run_suffix}"
+    slot_key = f"{kind}-{run_suffix}"
+    from psycopg2.extras import Json
+
+    connection = connect_state_db()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                lock_account_controls(cursor)
+                if account_is_paused(cursor, account_id):
+                    raise RuntimeError(f"Account {account_id} is stopped; start it before requesting a clip.")
+                cursor.execute(
+                    "INSERT INTO clipper.clip_runs "
+                    "(run_id, account_id, local_date, slot_key, slot_at, kind, status, "
+                    "platforms, creator_id, creator_name) "
+                    "VALUES (%s, %s, %s, %s, %s, 'clip', 'queued', %s, %s, %s)",
+                    (
+                        run_id,
+                        account_id,
+                        local_date,
+                        slot_key,
+                        slot_at.astimezone(timezone.utc),
+                        Json(platforms),
+                        creator_id,
+                        creator_name.strip(),
+                    ),
+                )
+    finally:
+        connection.close()
+    return run_id
+
+
+def reset_queued_clip_run(run_id: str) -> bool:
+    if not isinstance(run_id, str) or not re.fullmatch(r"[a-z0-9_-]{1,250}", run_id):
+        raise ValueError("Invalid clip run identifier.")
+    connection = connect_state_db()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE clipper.clip_runs SET status = 'pending', error = NULL, updated_at = now() "
+                    "WHERE run_id = %s AND status = 'queued'",
+                    (run_id,),
+                )
+                return cursor.rowcount == 1
+    finally:
+        connection.close()
+
+
+def fail_unprepared_youtube_slots(account_id: str, error: str) -> int:
+    """Close due YouTube slots whose preparation failed, so the scheduler stops starting new attempts."""
+    if not ACCOUNT_ID_PATTERN.fullmatch(account_id):
+        raise ValueError("Invalid account identifier.")
+    connection = connect_state_db()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                lock_account_controls(cursor)
+                cursor.execute(
+                    "UPDATE clipper.clip_runs SET status = 'failed', stage = 'complete', error = %s, "
+                    "updated_at = now() WHERE account_id = %s AND slot_key LIKE 'youtube-%%' "
+                    "AND status IN ('pending', 'queued') AND execution_owner IS NULL AND slot_at <= now()",
+                    (error[:2000], account_id),
+                )
+                return cursor.rowcount
+    finally:
+        connection.close()
+
+
+def load_retention_days() -> dict[str, int]:
+    connection = connect_state_db()
+    try:
+        with connection, connection.cursor() as cursor:
+            cursor.execute("SELECT item, keep_days FROM clipper.retention_policies")
+            return dict(cursor.fetchall())
+    finally:
+        connection.close()
+
+
+def get_clip_run(run_id: str) -> dict[str, Any] | None:
+    if not isinstance(run_id, str) or not re.fullmatch(r"[a-z0-9_-]{1,250}", run_id):
+        raise ValueError("Invalid clip run identifier.")
+    connection = connect_state_db()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT run_id, account_id, local_date::text, slot_key, slot_at, kind, status, "
+                "stage, platforms, creator_id, creator_name, queue_run_dir, error "
+                "FROM clipper.clip_runs WHERE run_id = %s",
+                (run_id,),
+            )
+            row = cursor.fetchone()
+    finally:
+        connection.close()
+    if row is None:
+        return None
+    return {
+        "run_id": row[0],
+        "account_id": row[1],
+        "local_date": row[2],
+        "slot_key": row[3],
+        "slot_at": row[4],
+        "kind": row[5],
+        "status": row[6],
+        "stage": row[7],
+        "platforms": row[8],
+        "creator_id": row[9],
+        "creator_name": row[10],
+        "queue_run_dir": row[11],
+        "error": row[12],
+    }
+
+
+def get_next_scheduled_slot(account_id: str, now: datetime, *, platform: str) -> datetime | None:
+    if not ACCOUNT_ID_PATTERN.fullmatch(account_id):
+        raise ValueError("Invalid account identifier.")
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("A timezone-aware current time is required.")
+    if platform not in {"instagram", "youtube"}:
+        raise ValueError("Invalid platform.")
+    connection = connect_state_db()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT min(slot_at) FROM clipper.clip_runs "
+                "WHERE account_id = %s AND local_date = %s AND slot_at > %s "
+                "AND slot_key LIKE %s "
+                "AND status IN ('pending', 'queued') "
+                "AND platforms = jsonb_build_array(%s::text)",
+                (account_id, now.date(), now, platform + "-%", platform),
+            )
+            row = cursor.fetchone()
+            return row[0] if row else None
+    finally:
+        connection.close()
+
+
+def update_clip_run(
+    run_id: str,
+    *,
+    status: str | None = None,
+    stage: str | None = None,
+    queue_run_dir: str | None = None,
+    error: str | None = None,
+) -> None:
+    if status is not None and status not in {
+        "pending",
+        "queued",
+        "running",
+        "publishing",
+        "success",
+        "skipped",
+        "failed",
+        "publish_uncertain",
+    }:
+        raise ValueError("Invalid clip run status.")
+    if stage is not None and stage not in {
+        "planned",
+        "source",
+        "ai",
+        "editor",
+        "publisher",
+        "publisher_confirmed",
+        "complete",
+    }:
+        raise ValueError("Invalid clip run stage.")
+    assignments = ["updated_at = now()"]
+    values: list[Any] = []
+    for column, value in (
+        ("status", status),
+        ("stage", stage),
+        ("queue_run_dir", queue_run_dir),
+        ("error", error[:1000] if error else None),
+    ):
+        if value is not None:
+            assignments.append(f"{column} = %s")
+            values.append(value)
+    values.append(run_id)
+    connection = connect_state_db()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE clipper.clip_runs SET "
+                    + ", ".join(assignments)
+                    + " WHERE run_id = %s",
+                    values,
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("Clip run does not exist.")
+    finally:
+        connection.close()
+
+
+def _account_config(row: Any) -> dict[str, Any]:
+    config = dict(zip((*ACCOUNT_COLUMNS, "creators"), row))
+    config["creators"] = config["creators"] or []
+    return config
+
+
+def register_new_account(config: dict[str, Any]) -> None:
+    normalized = validate_account_config(config)
+    account_id = normalized["account_id"]
+    connection = connect_state_db()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                cursor.execute(f"{ACCOUNT_SELECT} WHERE account_id = %s FOR UPDATE", (account_id,))
+                existing = cursor.fetchone()
+                if existing:
+                    if validate_account_config(_account_config(existing[:-1])) != normalized:
+                        raise ValueError(f"Account {account_id} is already registered; use the account update workflow.")
+                    if existing[-1] == "failed":
+                        cursor.execute(
+                            "UPDATE clipper.account SET status = 'pending' WHERE account_id = %s",
+                            (account_id,),
+                        )
+                    return
+                cursor.execute(
+                    f"INSERT INTO clipper.account ({', '.join(ACCOUNT_COLUMNS)}, status) "
+                    f"VALUES ({', '.join(['%s'] * len(ACCOUNT_COLUMNS))}, 'pending')",
+                    [normalized[column] for column in ACCOUNT_COLUMNS],
+                )
+                for creator in normalized["creators"]:
+                    cursor.execute(
+                        f"INSERT INTO clipper.account_creator (account_id, {', '.join(CREATOR_COLUMNS)}) "
+                        f"VALUES ({', '.join(['%s'] * (len(CREATOR_COLUMNS) + 1))})",
+                        [account_id, *(creator[column] for column in CREATOR_COLUMNS)],
+                    )
+    finally:
+        connection.close()
+
+
+def get_account(account_id: str) -> dict[str, Any] | None:
+    if not ACCOUNT_ID_PATTERN.fullmatch(account_id):
+        raise ValueError("Invalid account identifier.")
+    connection = connect_state_db()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(f"{ACCOUNT_SELECT} WHERE account_id = %s", (account_id,))
+            row = cursor.fetchone()
+    finally:
+        connection.close()
+    if row is None:
+        return None
+    return {"account_id": account_id, "status": row[-1], "config": _account_config(row[:-1])}
+
+
+def active_accounts() -> list[str]:
+    """Provisioned accounts, including stopped ones."""
+    connection = connect_state_db()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"{ACCOUNT_SELECT} WHERE status = ANY(%s) ORDER BY account_id",
+                (list(PROVISIONED_STATUSES),),
+            )
+            rows = cursor.fetchall()
+    finally:
+        connection.close()
+    accounts = []
+    for row in rows:
+        config = _account_config(row[:-1])
+        try:
+            validate_account_config(config)
+        except ValueError as error:
+            raise RuntimeError(f"Account {config['account_id']} is invalid: {error}") from error
+        accounts.append(config["account_id"])
+    return accounts

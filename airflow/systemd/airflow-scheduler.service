@@ -1,0 +1,25 @@
+[Unit]
+Description=Apache Airflow scheduler for Clipper operations
+After=postgresql.service network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=airflow
+Group=airflow
+WorkingDirectory=/var/lib/airflow
+EnvironmentFile=/etc/default/airflow
+ExecStart=/var/lib/airflow/venv/bin/airflow scheduler
+Restart=on-failure
+RestartSec=30
+Nice=10
+OOMScoreAdjust=500
+MemoryMax=512M
+MemorySwapMax=512M
+CPUWeight=20
+IPAddressDeny=any
+IPAddressAllow=localhost
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

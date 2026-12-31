@@ -4,20 +4,15 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.vscode/
+.venv/
 
 # Local credentials, deployment settings and per-account configuration.
 .env
 .env.*
 *.env
-!.env.example
-accounts/*.env
-creators/*.env
 
 # Runtime queues, account state, and generated test artifacts.
-data/*
-!data/assets/
-!data/prompts/
-!data/captions/
-apps/**/data/
 **/test_queue/
-tmp_seen_reset.json
+data/queue/
+data/state/

@@ -1,0 +1,14 @@
+[Unit]
+Description=Publish Clipper health metrics independently of Airflow
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/Clipper
+ExecStart=/home/ubuntu/venv/bin/python /home/ubuntu/Clipper/airflow/clipper_external_monitor.py __INSTANCE_ID__ __REGION__
+TimeoutStartSec=90
+NoNewPrivileges=true
+PrivateTmp=true

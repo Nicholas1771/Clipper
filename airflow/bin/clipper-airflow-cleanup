@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (($# != 0)); then
+  echo "Usage: clipper-airflow-cleanup" >&2
+  exit 2
+fi
+
+exec /usr/bin/systemd-run \
+  --quiet --wait --pipe --collect \
+  --unit="clipper-airflow-cleanup-$$" \
+  --property=User=ubuntu \
+  --property=Group=ubuntu \
+  --property=RuntimeMaxSec=900 \
+  --property=NoNewPrivileges=true \
+  --property=PrivateTmp=true \
+  /home/ubuntu/venv/bin/python /home/ubuntu/Clipper/airflow/clipper_queue_cleanup.py

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Clipper</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="dot"></span>Clipper</div>
+    <nav id="nav">
+      <a href="#overview">Overview</a>
+      <a href="#runs">Runs</a>
+      <a href="#costs">Costs</a>
+      <a href="#clips">Top clips</a>
+      <a href="#state">State</a>
+    </nav>
+    <div class="meta"><span id="updated"></span><button id="refresh" type="button">Refresh</button></div>
+  </header>
+  <main id="view"><p class="muted">Loading…</p></main>
+  <dialog id="detail">
+    <div class="dialog-head"><strong id="detail-title"></strong><button id="detail-close" type="button">Close</button></div>
+    <pre id="detail-body"></pre>
+  </dialog>
+  <script src="/app.js"></script>
+</body>
+</html>

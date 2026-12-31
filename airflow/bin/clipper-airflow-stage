@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (($# != 5)); then
+  echo "Usage: clipper-airflow-stage <account-id> <run-id> <instagram|youtube> <source|ai|editor|publisher> <owner>" >&2
+  exit 2
+fi
+
+account_id=$1
+run_id=$2
+platform=$3
+stage=$4
+owner=$5
+if [[ ! "$account_id" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]] || \
+   [[ ! "$run_id" =~ ^[a-z0-9_-]{1,250}$ ]] || \
+   [[ ! "$platform" =~ ^(instagram|youtube)$ ]] || \
+   [[ ! "$stage" =~ ^(source|ai|editor|publisher)$ ]] || \
+   [[ ! "$owner" =~ ^[a-f0-9]{64}$ ]]; then
+  echo "Invalid pipeline stage arguments." >&2
+  exit 2
+fi
+
+digest="$(printf '%s' "$run_id" | sha256sum | cut -c1-16)"
+runtime_name="clipper-airflow-stage-$account_id-$digest-$stage"
+exec /usr/bin/systemd-run \
+  --quiet --wait --pipe --collect \
+  --unit="$runtime_name" \
+  --property=User=ubuntu \
+  --property=Group=ubuntu \
+  --property=RuntimeMaxSec=7200 \
+  --property=NoNewPrivileges=true \
+  --property=PrivateTmp=true \
+  --setenv=IMAGEIO_FFMPEG_EXE=/usr/bin/ffmpeg \
+  /home/ubuntu/venv/bin/python /home/ubuntu/Clipper/airflow/clipper_staged_pipeline.py \
+  "$account_id" "$platform" "$stage" "$run_id" "$owner"

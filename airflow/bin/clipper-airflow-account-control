@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (($# != 2)) || [[ ! "$1" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]] || \
+   [[ ! "$2" =~ ^(start|stop|restart)$ ]]; then
+  echo "Usage: clipper-airflow-account-control <account-id|all> <start|stop|restart>" >&2
+  exit 2
+fi
+
+exec /usr/bin/systemd-run \
+  --quiet --wait --pipe --collect \
+  --unit="clipper-airflow-account-control-$$" \
+  --property=User=ubuntu \
+  --property=Group=ubuntu \
+  --property=RuntimeMaxSec=180 \
+  --property=NoNewPrivileges=true \
+  --property=PrivateTmp=true \
+  /home/ubuntu/venv/bin/python /home/ubuntu/Clipper/airflow/clipper_account_control.py "$1" "$2"

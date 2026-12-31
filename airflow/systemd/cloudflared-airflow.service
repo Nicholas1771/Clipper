@@ -1,0 +1,28 @@
+[Unit]
+Description=Cloudflare quick tunnel for the Clipper Airflow UI
+After=network-online.target airflow-webserver.service
+Wants=network-online.target
+Requires=airflow-webserver.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+ExecStart=/usr/local/bin/cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate
+Restart=always
+RestartSec=10
+MemoryMax=128M
+MemorySwapMax=64M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target

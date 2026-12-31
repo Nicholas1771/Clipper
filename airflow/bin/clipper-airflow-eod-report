@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (($# != 1)) || [[ ! "$1" =~ ^[0-9T:+.-]+$ ]]; then
+  echo "Usage: clipper-airflow-eod-report <timezone-aware-cutoff>" >&2
+  exit 2
+fi
+
+runtime_name="clipper-airflow-eod-$$"
+exec /usr/bin/systemd-run \
+  --quiet --wait --pipe --collect \
+  --unit="$runtime_name" \
+  --property=User=ubuntu \
+  --property=Group=ubuntu \
+  --property=RuntimeMaxSec=300 \
+  --property=NoNewPrivileges=true \
+  --property=PrivateTmp=true \
+  /home/ubuntu/venv/bin/python /home/ubuntu/Clipper/airflow/clipper_eod_report.py "$1"

@@ -1,0 +1,10 @@
+airflow ALL=(root) NOPASSWD: /usr/local/sbin/clipper-apply-account-configs
+airflow ALL=(root) NOPASSWD: /usr/local/sbin/clipper-airflow-platform-regenerate *
+airflow ALL=(root) NOPASSWD: /usr/local/sbin/clipper-airflow-platform-activate *
+airflow ALL=(root) NOPASSWD: /usr/local/sbin/clipper-airflow-platform-scheduler *
+airflow ALL=(root) NOPASSWD: /usr/local/sbin/clipper-airflow-stage *
+airflow ALL=(root) NOPASSWD: /usr/local/sbin/clipper-airflow-email
+airflow ALL=(root) NOPASSWD: /usr/local/sbin/clipper-airflow-eod-report *
+airflow ALL=(root) NOPASSWD: /usr/local/sbin/clipper-airflow-cleanup
+airflow ALL=(root) NOPASSWD: /usr/local/sbin/clipper-airflow-account-control *
+airflow ALL=(root) NOPASSWD: /usr/local/sbin/clipper-airflow-adhoc *
