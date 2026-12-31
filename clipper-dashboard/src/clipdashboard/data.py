@@ -17,8 +17,8 @@ PAGE_SIZE = 100
 # Stored as text but must sort as numbers.
 NUMERIC_TEXT = {"cost_usd", "fx_rate", "cad_per_1000"}
 DEFAULT_SORT = ("updated_at", "occurred_at", "attempted_at", "first_seen_at", "slot_at", "checked_at",
-                "sent_at", "created_at", "create_datetime_utc", "reconciled_at", "scheduled_for",
-                "local_date", "report_date")
+                "created_at", "create_datetime_utc", "reconciled_at", "scheduled_for",
+                "local_date")
 STATUS_GROUPS = {
     "published": "published", "success": "published",
     "failed": "failed", "publish_uncertain": "failed",
@@ -196,8 +196,7 @@ def overview(cursor: Any, now: datetime) -> dict[str, Any]:
                        "SELECT account_id AS account, creator_id AS creator, "
                        "jsonb_array_length(payload->'items') AS clips, updated_at FROM clipper.candidate_caches "
                        "ORDER BY 1, 2"),
-        "upcoming": rows(cursor,
-                         "SELECT account_id AS account, creator_name AS creator, platforms->>0 AS platform, "
+        "upcoming": rows(cursor,                         "SELECT account_id AS account, creator_name AS creator, platforms->>0 AS platform, "
                          "slot_at AS time, status FROM clipper.clip_runs "
                          "WHERE status IN ('pending', 'queued', 'running', 'publishing') AND slot_at >= %s "
                          "ORDER BY slot_at LIMIT 12", (now - timedelta(hours=2),)),
@@ -207,8 +206,6 @@ def overview(cursor: Any, now: datetime) -> dict[str, Any]:
                          "slot_at AS time, status, stage, "
                          "error FROM clipper.clip_runs WHERE status IN ('failed', 'publish_uncertain') "
                          "AND slot_at >= %s ORDER BY slot_at DESC LIMIT 10", (now - timedelta(days=7),)),
-        "eod": rows(cursor, "SELECT report_date, state, updated_at FROM clipper.eod_reports "
-                            "ORDER BY report_date DESC LIMIT 1"),
     }
 
 

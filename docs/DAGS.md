@@ -46,7 +46,7 @@ enabled -> generate_plan -> find_youtube_preparation -> trigger_preparation  (Yo
 ```
 
 - `enabled` reads the Airflow variable `clipper_scheduler_enabled`, keyed `clipper_scheduler_<account>_<platform>` (default on).
-- `generate_plan` builds today's plan if missing and emails the schedule once.
+- `generate_plan` builds today's plan if missing, and emails the schedule when it does. A failed email is not retried.
 - `find_due` returns at most one run; the pipeline DAG run uses the run ID, so it cannot start twice. A failed trigger puts the run back to `pending`.
 - YouTube is prepared in its own DAG so a busy worker pool never blocks Instagram.
 
@@ -71,7 +71,7 @@ See [pipeline stages](PIPELINE.md).
 
 ## clipper_eod_report
 
-One task, `send_eod_report`: per-creator scheduled and posted counts, search and AI cost, and the month's Instagram posts above 1,000 views (posts from the last 72 hours are checked daily and tracked through month end). `eod_reports` prevents a second send; if delivery is uncertain it must be checked by hand.
+One task, `send_eod_report`: per-creator scheduled and posted counts, search and AI cost, and the month's Instagram posts above 1,000 views (posts from the last 72 hours are checked daily and tracked through month end). Running it again sends the report again.
 
 ## clipper_cleanup
 

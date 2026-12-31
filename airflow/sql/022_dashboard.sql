@@ -51,10 +51,8 @@ GRANT USAGE ON SCHEMA clipper TO clipperweb;
 -- Listed one by one so that a new table is never published by accident.
 GRANT SELECT ON
     clipper.account, clipper.account_creator, clipper.attempted_candidates,
-    clipper.candidate_caches, clipper.clip_runs, clipper.eod_reports,
-    clipper.eod_top_posts, clipper.platform_daily_plans, clipper.platform_notifications,
+    clipper.candidate_caches, clipper.clip_runs, clipper.eod_top_posts, clipper.platform_daily_plans,
     clipper.publish_intents, clipper.publish_reconciliations, clipper.reporting_apify, clipper.reporting_gemini,
-    clipper.reporting_posts, clipper.reporting_tracking, clipper.retention_policies,
-    clipper.run_queue_state, clipper.run_stage_state, clipper.seen_history,
-    clipper.youtube_replay_state, clipper.fixed_costs, clipper.ai_costs
+    clipper.reporting_posts, clipper.retention_policies, clipper.run_queue_state, clipper.run_stage_state,
+    clipper.seen_history, clipper.youtube_replay_state, clipper.fixed_costs, clipper.ai_costs
 TO clipperweb;

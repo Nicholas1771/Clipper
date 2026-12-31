@@ -18,25 +18,21 @@ class PlatformNotificationTests(unittest.TestCase):
         self.cursor = self.connection.cursor.return_value.__enter__.return_value
         self.now = datetime(2026, 12, 28, 23, tzinfo=timezone.utc)
 
-    def test_platform_report_only_reads_selected_platform(self):
-        self.cursor.fetchone.return_value = ("schedule",)
-        self.cursor.fetchall.return_value = [("youtube-000", self.now, "publish_uncertain", "")]
+    def test_schedule_email_only_reads_selected_platform(self):
+        self.cursor.fetchall.return_value = [(self.now, "publish_uncertain", "")]
         with patch.object(notifications, "connect_state_db", return_value=self.connection), \
              patch.object(notifications, "send_email_alert", return_value=True) as send:
-            self.assertTrue(notifications.send_platform_notification("sample", "youtube", self.now))
-        self.assertIn("publish_uncertain", send.call_args.kwargs["body"])
+            notifications.send_schedule_email("sample", "youtube", self.now)
         self.assertIn("Post 1: 11:00 PM +0000 | Unassigned | publish_uncertain", send.call_args.kwargs["body"])
         self.assertEqual("youtube", send.call_args.kwargs["platform"])
         self.assertEqual("youtube-%", self.cursor.execute.call_args.args[1][2])
 
-    def test_failed_email_rolls_back_notification_record(self):
-        self.cursor.fetchone.return_value = ("schedule",)
+    def test_failed_email_does_not_stop_scheduling(self):
         self.cursor.fetchall.return_value = []
         with patch.object(notifications, "connect_state_db", return_value=self.connection), \
-             patch.object(notifications, "send_email_alert", return_value=False):
-            with self.assertRaisesRegex(RuntimeError, "Could not send"):
-                notifications.send_platform_notification("sample", "instagram", self.now)
-        self.assertIs(self.connection.__exit__.call_args.args[0], RuntimeError)
+             patch.object(notifications, "send_email_alert", return_value=False), \
+             self.assertLogs(notifications.logger, level="ERROR"):
+            notifications.send_schedule_email("sample", "instagram", self.now)
 
 
 if __name__ == "__main__":

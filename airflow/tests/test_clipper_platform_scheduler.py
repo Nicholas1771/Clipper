@@ -72,13 +72,14 @@ class PlatformSchedulerTests(unittest.TestCase):
              patch.object(scheduler.AppConfig, "from_runtime", return_value=config), \
              patch.object(scheduler, "platform_workflows_active", return_value=True), \
              patch.object(scheduler, "existing_plan", return_value=plan), \
-             patch.object(scheduler, "notify_platform_events"), \
+             patch.object(scheduler, "send_schedule_email") as email, \
              patch.object(scheduler, "build_platform_plan") as build, \
              patch.object(scheduler, "dispatch_one") as dispatch:
             result = scheduler.prepare_platform("sample", "instagram", self.now, dispatch=False)
         self.assertEqual(0, result["slot_count"])
         build.assert_not_called()
         dispatch.assert_not_called()
+        email.assert_not_called()
 
     def test_plan_is_created_before_dispatch(self):
         config = MagicMock(timezone_name="UTC", youtube_selection_mode="shared")
@@ -87,12 +88,13 @@ class PlatformSchedulerTests(unittest.TestCase):
              patch.object(scheduler.AppConfig, "from_runtime", return_value=config), \
              patch.object(scheduler, "platform_workflows_active", return_value=True), \
              patch.object(scheduler, "existing_plan", return_value=None), \
-             patch.object(scheduler, "notify_platform_events"), \
+             patch.object(scheduler, "send_schedule_email") as email, \
              patch.object(scheduler, "build_platform_plan", return_value=plan), \
              patch.object(scheduler, "persist_platform_plan", return_value=plan) as persist, \
              patch.object(scheduler, "dispatch_one", return_value=[{"run_id": "one"}]):
             self.assertEqual([{"run_id": "one"}], scheduler.prepare_platform("sample", "instagram", self.now, dispatch=True))
         persist.assert_called_once_with(plan)
+        email.assert_called_once()
 
     def test_expired_replay_window_does_not_prepare_or_dispatch(self):
         config = MagicMock(timezone_name="UTC", youtube_selection_mode="instagram_top", youtube_end_hour=12)
@@ -102,7 +104,6 @@ class PlatformSchedulerTests(unittest.TestCase):
              patch.object(scheduler.AppConfig, "from_runtime", return_value=config), \
              patch.object(scheduler, "platform_workflows_active", return_value=True), \
              patch.object(scheduler, "existing_plan", return_value=plan), \
-             patch.object(scheduler, "notify_platform_events"), \
              patch.object(scheduler, "expire_unprepared_slots") as expire, \
              patch.object(scheduler, "dispatch_one") as dispatch:
             self.assertEqual([], scheduler.prepare_platform("sample", "youtube", self.now, dispatch=True))

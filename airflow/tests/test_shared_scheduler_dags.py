@@ -117,25 +117,13 @@ class SharedSchedulerDagTests(unittest.TestCase):
         self.assertNotIn("2026-12-28T15:05:00", body)
         self.assertIn("No pending posts needed rescheduling.", body)
 
-    def test_report_delivery_is_deduplicated_and_uncertainty_is_not_retried(self):
+    def test_failed_report_email_fails_the_task(self):
         cutoff = datetime.fromisoformat("2026-12-28T23:00:00-05:00")
-        for existing in (None, "sent", "sending"):
-            with self.subTest(existing=existing):
-                connection = MagicMock()
-                cursor = connection.cursor.return_value.__enter__.return_value
-                cursor.fetchone.side_effect = [("sending",)] if existing is None else [None, (existing,)]
-                cursor.rowcount = 1
-                sender = Mock(return_value=True)
-                process = SimpleNamespace(returncode=0, stdout='{"body":"Summary"}', stderr="")
-                with patch.object(self.eod, "connect_state_db", return_value=connection), \
-                     patch.object(self.eod, "send_airflow_email", sender), \
-                     patch.object(self.eod.subprocess, "run", return_value=process):
-                    if existing == "sending":
-                        with self.assertRaisesRegex(RuntimeError, "uncertain"):
-                            self.eod.send_eod_report(data_interval_end=cutoff)
-                    else:
-                        self.eod.send_eod_report(data_interval_end=cutoff)
-                self.assertEqual(1 if existing is None else 0, sender.call_count)
+        process = SimpleNamespace(returncode=0, stdout='{"body":"Summary"}', stderr="")
+        with patch.object(self.eod, "send_airflow_email", return_value=False), \
+             patch.object(self.eod.subprocess, "run", return_value=process), \
+             self.assertRaisesRegex(RuntimeError, "could not be sent"):
+            self.eod.send_eod_report(data_interval_end=cutoff)
 
     def test_report_schedule_uses_new_york_time(self):
         self.assertEqual("America/New_York", self.eod.dag.timezone.name)

@@ -128,7 +128,6 @@ async function overview() {
       youtube: published.filter((run) => run.platform === "youtube").length,
     };
   });
-  const eod = info.eod[0];
   return [
     el("h2", {}, "Published"), el("div", { class: "cards" }, posted),
     el("h2", {}, "Cost (CAD)"), el("div", { class: "cards" }, spent),
@@ -155,7 +154,6 @@ async function overview() {
         ["account", "Account"], ["creator", "Creator"], ["clips", "Clips", { num: true }],
         ["updated_at", "Updated", { render: when }],
       ], info.caches))),
-    el("p", { class: "muted" }, eod ? "Last end-of-day report: " + eod.report_date + " (" + eod.state + ")." : ""),
   ];
 }
 

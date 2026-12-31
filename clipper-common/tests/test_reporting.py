@@ -45,12 +45,6 @@ class ReportingTests(unittest.TestCase):
     def setUp(self):
         self.account = "test" + uuid4().hex
         self.enterContext(job(self.account, account_name="KickzsClipz"))
-        with reporting_store._connection() as db, db.cursor() as cursor:
-            cursor.execute(
-                "INSERT INTO clipper.reporting_tracking (id, started_at) VALUES (1, %s) "
-                "ON CONFLICT (id) DO UPDATE SET started_at = EXCLUDED.started_at",
-                ("2026-10-15T00:00:00+00:00",),
-            )
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)

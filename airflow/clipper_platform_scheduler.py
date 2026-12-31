@@ -13,7 +13,7 @@ for app in ("clipper-common", "clipper-scheduler", "clipper-publisher", "clipper
     sys.path.insert(0, str(REPO_ROOT / app / "src"))
 
 from clipper_platform_plan import build_platform_plan, persist_platform_plan
-from clipper_platform_notifications import notify_platform_events
+from clipper_platform_notifications import send_schedule_email
 from clipper_schedule_utils import selected_accounts
 from clipper_state import (
     SLOT_GRACE, connect_state_db, finalize_failed_platform_run, lock_account_controls, platform_is_stopped,
@@ -161,11 +161,13 @@ def _prepare_platform(runtime: Runtime, platform: str, now: datetime, *, dispatc
         return {"account_id": account_id, "platform": platform, "day": local_now.date().isoformat(),
                 "slot_count": 0, "active": False}
     plan = existing_plan(account_id, platform, local_now.date())
-    if plan is None:
+    created = plan is None
+    if created:
         plan = persist_platform_plan(build_platform_plan(account_id, platform, config, local_now))
     if plan.get("account_id") != account_id or plan.get("platform") != platform or not isinstance(plan.get("slots"), list):
         raise RuntimeError("The stored platform plan does not match the requested account and platform.")
-    notify_platform_events(account_id, platform, local_now)
+    if created:
+        send_schedule_email(account_id, platform, local_now)
     if not dispatch:
         return {"account_id": account_id, "platform": platform, "day": plan["day"], "slot_count": len(plan["slots"])}
     release_stale_runs(account_id, now)

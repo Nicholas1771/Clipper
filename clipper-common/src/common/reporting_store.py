@@ -209,15 +209,3 @@ def slot_has_published_post(account: str, scheduled_for: str) -> bool:
             (account, scheduled_for),
         )
         return cursor.fetchone() is not None
-
-
-def initialize_tracking(now: datetime) -> datetime:
-    _utc(now)
-    with _connection() as connection, connection.cursor() as cursor:
-        cursor.execute("SELECT started_at FROM clipper.reporting_tracking WHERE id = 1")
-        row = cursor.fetchone()
-        if row is None:
-            raise RuntimeError("Monthly tracking migration has not been completed.")
-        started = datetime.fromisoformat(row[0])
-        _utc(started)
-        return started

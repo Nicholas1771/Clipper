@@ -69,14 +69,6 @@ class ReportingStoreTests(unittest.TestCase):
         self.connection.__exit__.assert_called_once()
         self.connection.close.assert_called_once()
 
-    def test_tracking_returns_original_start(self):
-        self.cursor.fetchone.return_value = ("2026-01-01T00:00:00+00:00",)
-        self.assertEqual(datetime(2026, 1, 1, tzinfo=timezone.utc), store.initialize_tracking(self.now))
-        self.assertTrue(all("INSERT INTO" not in call.args[0] for call in self.cursor.execute.call_args_list))
-        self.cursor.fetchone.return_value = None
-        with self.assertRaisesRegex(RuntimeError, "migration"):
-            store.initialize_tracking(self.now)
-
 
 if __name__ == "__main__":
     unittest.main()

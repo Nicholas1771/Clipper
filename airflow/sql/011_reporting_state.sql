@@ -38,14 +38,6 @@ CREATE TABLE IF NOT EXISTS clipper.reporting_posts (
     PRIMARY KEY (account_id, scheduled_for, platform)
 );
 
-CREATE TABLE IF NOT EXISTS clipper.reporting_tracking (
-    id integer PRIMARY KEY CHECK (id = 1),
-    started_at text NOT NULL
-);
-INSERT INTO clipper.reporting_tracking (id, started_at)
-VALUES (1, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS+00:00'))
-ON CONFLICT DO NOTHING;
-
 CREATE INDEX IF NOT EXISTS reporting_apify_time_idx
     ON clipper.reporting_apify (account_id, occurred_at);
 CREATE INDEX IF NOT EXISTS reporting_gemini_time_idx
@@ -56,4 +48,4 @@ CREATE INDEX IF NOT EXISTS reporting_gemini_run_idx
     ON clipper.reporting_gemini (account_id, run_id);
 
 GRANT SELECT, INSERT, UPDATE ON clipper.reporting_apify, clipper.reporting_gemini,
-    clipper.reporting_posts, clipper.reporting_tracking TO airflow, ubuntu;
+    clipper.reporting_posts TO airflow, ubuntu;

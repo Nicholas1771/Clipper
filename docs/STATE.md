@@ -104,7 +104,6 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 |---|---|---|
 | `clip_runs` | `run_id`; unique `(account_id, local_date, slot_key)` | `slot_at`, `kind`, `status`, `stage`, `platforms`, `creator_id`, `creator_name`, `queue_run_dir`, `error`, `execution_owner` |
 | `platform_daily_plans` | `account_id`, `platform`, `local_date` | `timezone_name`, `plan` |
-| `platform_notifications` | `account_id`, `platform`, `local_date`, `event` | `sent_at` |
 | `run_queue_state` | `account_id`, `run_dir` | Queue `phase` and `payload`, including the creator snapshot |
 | `run_stage_state` | `account_id`, `run_id`, `stage` | Stage `status` and `payload` |
 | `seen_history` | `account_id`, `clip_id` | Published clips |
@@ -123,8 +122,6 @@ The candidate tables reference `account_creator`, so removing a creator removes 
 | `reporting_apify` | Search usage (`results` is successful pages; the name predates Litescrape) |
 | `reporting_gemini` | Gemini calls, tokens and cost |
 | `reporting_posts` | Post outcomes |
-| `reporting_tracking` | When reporting started |
-| `eod_reports` | End-of-day email delivery state |
 | `eod_top_posts` | Monthly top posts and view counts |
 | `retention_policies` | Cleanup periods, see [DAGS.md](DAGS.md#clipper_cleanup) |
 | `fixed_costs` | Daily costs not metered per call, for the [dashboard](DASHBOARD.md) |

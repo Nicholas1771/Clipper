@@ -9,50 +9,32 @@ from common.alerts import format_schedule_time, send_email_alert
 logger = logging.getLogger(__name__)
 
 
-def send_platform_notification(account_id: str, platform: str, now: datetime) -> bool:
-    """Email the day's schedule for one platform, once."""
-    if platform not in {"instagram", "youtube"}:
-        raise ValueError("Invalid platform notification.")
-
-    connection = connect_state_db()
+def send_schedule_email(account_id: str, platform: str, now: datetime) -> None:
+    """Email today's slots for one platform. Best effort: a failure is logged, not retried."""
     try:
-        with connection:
-            with connection.cursor() as cursor:
+        connection = connect_state_db()
+        try:
+            with connection, connection.cursor() as cursor:
                 cursor.execute(
-                    "INSERT INTO clipper.platform_notifications (account_id, platform, local_date, event) "
-                    "VALUES (%s, %s, %s, 'schedule') ON CONFLICT DO NOTHING RETURNING event",
-                    (account_id, platform, now.date()),
-                )
-                if cursor.fetchone() is None:
-                    return False
-                cursor.execute(
-                    "SELECT slot_key, slot_at, status, creator_name FROM clipper.clip_runs "
+                    "SELECT slot_at, status, creator_name FROM clipper.clip_runs "
                     "WHERE account_id=%s AND local_date=%s AND slot_key LIKE %s ORDER BY slot_at, slot_key",
                     (account_id, now.date(), f"{platform}-%"),
                 )
                 rows = cursor.fetchall()
-                lines = ["Info", f"Account: {account_id}", f"Platform: {platform}", f"Date: {now.date()}",
-                         "", "Schedule"]
-                lines.extend(
-                    f"Post {index}: {format_schedule_time(when.astimezone(now.tzinfo))} | "
-                    f"{creator or 'Unassigned'} | {status}"
-                    for index, (_, when, status, creator) in enumerate(rows, 1)
-                )
-                if not rows:
-                    lines.append("No scheduled slots.")
-                if not send_email_alert(
-                    app_name="ClipScheduler",
-                    subject="Schedule generated",
-                    body="\n".join(lines), platform=platform, include_platform=True, include_account=True,
-                ):
-                    raise RuntimeError(f"Could not send schedule notification for {account_id}/{platform}.")
-                return True
-    finally:
-        connection.close()
-
-
-def notify_platform_events(account_id: str, platform: str, now: datetime) -> None:
-    try:
-        send_platform_notification(account_id, platform, now)
+        finally:
+            connection.close()
+        lines = ["Info", f"Account: {account_id}", f"Platform: {platform}", f"Date: {now.date()}", "", "Schedule"]
+        lines.extend(
+            f"Post {index}: {format_schedule_time(when.astimezone(now.tzinfo))} | "
+            f"{creator or 'Unassigned'} | {status}"
+            for index, (when, status, creator) in enumerate(rows, 1)
+        )
+        if not rows:
+            lines.append("No scheduled slots.")
+        if not send_email_alert(
+            app_name="ClipScheduler", subject="Schedule generated",
+            body="\n".join(lines), platform=platform, include_platform=True, include_account=True,
+        ):
+            logger.error("Could not send the schedule email for %s/%s.", account_id, platform)
     except Exception:
-        logger.exception("Schedule notification failed for %s/%s; it will be retried.", account_id, platform)
+        logger.exception("Could not send the schedule email for %s/%s.", account_id, platform)
