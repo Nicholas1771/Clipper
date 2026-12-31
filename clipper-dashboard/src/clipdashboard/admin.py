@@ -363,7 +363,7 @@ def save_flow(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
     )
     if not enabled:
         cursor.execute(
-            "UPDATE clipper.run SET stage = 'skipped', error = %s, updated_at = now() "
+            "UPDATE clipper.clip SET stage = 'skipped', error = %s, updated_at = now() "
             "WHERE account_id = %s AND creator_id = %s AND platform = %s "
             "AND stage IN ('pending', 'queued') AND execution_owner IS NULL",
             ("Flow disabled in the Clipper admin UI.", account, creator, platform),

@@ -128,6 +128,21 @@ class DashboardTests(unittest.TestCase):
         }
         self.assertEqual(["profile"], admin.creator_payload(creator)["authorized_download_profiles"])
 
+    def test_disabling_flow_updates_clip_table_not_run_view(self):
+        cursor = MagicMock()
+        cursor.fetchone.side_effect = [
+            ({"enabled": True},),
+            None,
+            ("sample", "creator", "instagram", False, None, None),
+        ]
+        admin.save_flow(cursor, "admin", {
+            "account_id": "sample", "creator_id": "creator", "platform": "instagram",
+            "enabled": False, "start_date": None,
+        })
+        statements = [call.args[0] for call in cursor.execute.call_args_list]
+        self.assertTrue(any("UPDATE clipper.clip SET stage = 'skipped'" in statement for statement in statements))
+        self.assertFalse(any("UPDATE clipper.run " in statement for statement in statements))
+
 
 if __name__ == "__main__":
     unittest.main()
