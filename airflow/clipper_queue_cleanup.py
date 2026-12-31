@@ -31,7 +31,7 @@ def _replay_rows(account: str) -> list[tuple[date, str | None, str]]:
     try:
         with connection, connection.cursor() as cursor:
             cursor.execute(
-                "SELECT local_date, queue_run_dir, stage FROM clipper.clip_runs "
+                "SELECT local_date, queue_run_dir, stage FROM clipper.run "
                 "WHERE account_id = %s AND kind = 'youtube_replay'",
                 (account,),
             )
@@ -57,7 +57,7 @@ def _unresolved_runs(account: str) -> set[str]:
     try:
         with connection, connection.cursor() as cursor:
             cursor.execute(
-                "SELECT queue_run_dir FROM clipper.clip_runs WHERE account_id = %s AND queue_run_dir IS NOT NULL "
+                "SELECT queue_run_dir FROM clipper.run WHERE account_id = %s AND queue_run_dir IS NOT NULL "
                 "AND stage = ANY(%s)",
                 (account, ["pending", *ACTIVE_STAGES, "publish_uncertain"]),
             )

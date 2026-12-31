@@ -70,7 +70,7 @@ def build_platform_plan(
             "slot_key": key,
             "slot_at": slot.isoformat(),
             "kind": "youtube_replay" if replay else "clip",
-            "platforms": [platform],
+            "platform": platform,
             "creator_id": creator_id,
             "creator_name": creator_name,
         })
@@ -102,7 +102,7 @@ def persist_platform_plan(plan: dict[str, Any]) -> dict[str, Any]:
         expected_key = f"{platform}-{index:03d}"
         if slot.get("slot_key") != expected_key or slot.get("run_id") != f"{account}-{day:%Y%m%d}-{expected_key}":
             raise ValueError("Invalid slot identity.")
-        if slot.get("platforms") != [platform]:
+        if slot.get("platform") != platform:
             raise ValueError("Each slot must belong to exactly one platform.")
         if slot.get("kind") not in ({"clip", "youtube_replay"} if platform == "youtube" else {"clip"}):
             raise ValueError("Invalid slot kind.")
@@ -120,7 +120,7 @@ def persist_platform_plan(plan: dict[str, Any]) -> dict[str, Any]:
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT 1 FROM clipper.clip_runs "
+                    "SELECT 1 FROM clipper.run "
                     "WHERE account_id = %s AND local_date = %s "
                     "AND slot_key NOT LIKE 'instagram-%%' "
                     "AND slot_key NOT LIKE 'youtube-%%' "
@@ -156,27 +156,27 @@ def persist_platform_plan(plan: dict[str, Any]) -> dict[str, Any]:
                     raise RuntimeError("The saved platform plan does not match the inserted plan.")
                 for slot in slots:
                     cursor.execute(
-                        "INSERT INTO clipper.clip_runs "
+                        "INSERT INTO clipper.clip "
                         "(run_id, account_id, local_date, slot_key, slot_at, kind, stage, "
-                        "platforms, creator_id, creator_name) "
+                        "platform, creator_id, creator_name) "
                         "VALUES (%s, %s, %s, %s, %s, %s, 'pending', %s, %s, %s) "
-                        "ON CONFLICT (run_id) DO NOTHING",
+                        "ON CONFLICT (run_id) WHERE stage <> 'rejected' DO NOTHING",
                         (
                             slot["run_id"], account, day, slot["slot_key"],
                             datetime.fromisoformat(slot["slot_at"]), slot["kind"],
-                            Json(slot["platforms"]), slot["creator_id"], slot["creator_name"],
+                            slot["platform"], slot["creator_id"], slot["creator_name"],
                         ),
                     )
                     if cursor.rowcount == 0:
                         cursor.execute(
-                            "SELECT account_id, local_date, slot_key, slot_at, kind, platforms, "
-                            "creator_id, creator_name FROM clipper.clip_runs WHERE run_id = %s",
+                            "SELECT account_id, local_date, slot_key, slot_at, kind, platform, "
+                            "creator_id, creator_name FROM clipper.run WHERE run_id = %s",
                             (slot["run_id"],),
                         )
                         existing = cursor.fetchone()
                         expected = (
                             account, day, slot["slot_key"], datetime.fromisoformat(slot["slot_at"]),
-                            slot["kind"], slot["platforms"], slot["creator_id"], slot["creator_name"],
+                            slot["kind"], slot["platform"], slot["creator_id"], slot["creator_name"],
                         )
                         if existing != expected:
                             raise RuntimeError(f"Existing run {slot['run_id']} conflicts with the platform plan.")

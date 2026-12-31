@@ -23,7 +23,7 @@ import clipper_platform_plan as planning
 import clipper_platform_activation as activation
 import clipper_staged_pipeline as staged
 import clipper_state
-from common import run_store, seen_store
+from common import run_store
 from test_clipper_state import valid_config
 
 
@@ -52,7 +52,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
             "slots": [{
                 "run_id": f"{self.account}-{day:%Y%m%d}-{key}", "slot_key": key,
                 "slot_at": (self.now + timedelta(minutes=offset)).isoformat(), "kind": "clip",
-                "platforms": [platform], "creator_id": "creator", "creator_name": "Creator",
+                "platform": platform, "creator_id": "creator", "creator_name": "Creator",
             }],
         }
 
@@ -71,7 +71,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
         try:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT slot_at, count(*) FROM clipper.clip_runs WHERE account_id=%s GROUP BY slot_at",
+                    "SELECT slot_at, count(*) FROM clipper.run WHERE account_id=%s GROUP BY slot_at",
                     (self.account,),
                 )
                 rows = cursor.fetchall()
@@ -107,7 +107,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
             with connection:
                 with connection.cursor() as cursor:
                     cursor.execute(
-                        "UPDATE clipper.clip_runs SET stage='queued' WHERE run_id IN (%s,%s)",
+                        "UPDATE clipper.run SET stage='queued' WHERE run_id IN (%s,%s)",
                         (first_id, second_id),
                     )
         finally:
@@ -122,11 +122,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
 
     def test_source_retry_boundary_uses_persisted_claim_and_failure_state(self):
         self.register_account()
-        now = datetime.now(timezone.utc)
-        run_id = clipper_state.create_ad_hoc_clip_run(
-            account_id=self.account, local_date=now.date(), slot_at=now,
-            creator_id="creator", creator_name="Creator", platforms=["instagram"],
-        )
+        run_id = self.queued_run()
         with patch.object(clipper_state, "_platform_worker_units_inactive", return_value=True), \
              patch.object(staged, "_source_clip", side_effect=RuntimeError("source failed")), \
              self.assertLogs(staged.logger, level="ERROR"):
@@ -140,11 +136,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
 
     def test_missing_instagram_media_setup_cannot_create_an_uncertain_publish(self):
         self.register_account()
-        now = datetime.now(timezone.utc)
-        run_id = clipper_state.create_ad_hoc_clip_run(
-            account_id=self.account, local_date=now.date(), slot_at=now,
-            creator_id="creator", creator_name="Creator", platforms=["instagram"],
-        )
+        run_id = self.queued_run()
         config = SimpleNamespace(
             media_base_url="", s3_bucket_name="", s3_region="", r2_account_id="",
             r2_access_key_id="", r2_secret_access_key="", r2_bucket_name="", r2_public_base_url="",
@@ -154,10 +146,46 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "public media URL or remote media storage"):
                 staged.execute_stage(run_id, self.account, "instagram", "source", "a" * 64)
         run = clipper_state.get_clip_run(run_id)
-        self.assertEqual(("failed", None), (run["stage"], run["clip_id"]))
+        self.assertEqual(("failed", None), (run["stage"], run["source_clip_id"]))
+
+    def test_a_run_records_every_clip_it_tries_and_no_clip_is_used_twice(self):
+        run_id = self.queued_run()
+
+        def source(clip_id):
+            return {"source_clip_id": clip_id, "source_clip_view_count": 10, "viral_score": 1.5}
+
+        self.assertTrue(run_store.claim_clip(run_id, source("a")))
+        run_store.reject_clip(run_id, source("a"), "Video download failed")
+        run_store.reject_clip(run_id, source("b"), "Required source Kick branding is absent.")
+        self.assertTrue(run_store.claim_clip(run_id, source("c")))
+        self.assertTrue(run_store.claim_clip(run_id, source("d")))
+        other = self.queued_run()
+        for clip_id in "abcd":
+            self.assertFalse(run_store.claim_clip(other, source(clip_id)))
+        self.assertEqual({"a", "b", "c", "d"}, run_store.used_clip_ids(self.account))
+        clipper_state.update_clip_run(run_id, stage="failed")
+        connection = clipper_state.connect_state_db()
+        try:
+            with connection, connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT source_clip_id, stage, rejection_reason, source_clip_view_count FROM clipper.clip "
+                    "WHERE run_id = %s ORDER BY id", (run_id,),
+                )
+                rows = cursor.fetchall()
+        finally:
+            connection.close()
+        self.assertEqual([
+            ("d", "failed", None, 10),
+            ("a", "rejected", "Video download failed", 10),
+            ("b", "rejected", "Required source Kick branding is absent.", 10),
+            ("c", "rejected", "Sourcing was interrupted before this clip was saved.", 10),
+        ], rows)
 
     def test_replay_clips_are_assigned_to_the_days_slots(self):
         day = self.now.date()
+        posted = self.queued_run()
+        run_store.claim_clip(posted, {"source_clip_id": "clip-1", "source_clip_view_count": 5000})
+        clipper_state.update_clip_run(posted, stage="published")
         plan = self.plan("youtube", 1)
         first = plan["slots"][0]
         first.update(kind="youtube_replay", creator_id="", creator_name="")
@@ -170,20 +198,22 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
 
         run_store.assign_replay_clips({first["run_id"]: pick, second["run_id"]: None})
         assigned, skipped = run_store.replay_runs(self.account, day)
-        self.assertEqual(("pending", "clip-1", "Creator"),
-                         (assigned["stage"], assigned["clip_id"], assigned["creator_name"]))
-        self.assertEqual(("skipped", None), (skipped["stage"], skipped["clip_id"]))
+        self.assertEqual(("pending", "clip-1", "Creator", 5000), (
+            assigned["stage"], assigned["source_clip_id"], assigned["creator_name"],
+            assigned["source_clip_view_count"],
+        ))
+        self.assertEqual(("skipped", None), (skipped["stage"], skipped["source_clip_id"]))
         self.assertEqual({}, run_store.folder_runs(self.account))
         self.assertEqual([], run_store.used_youtube_runs(self.account))
         clipper_state.update_clip_run(first["run_id"], stage="published")
-        self.assertEqual(["clip-1"], [run["clip_id"] for run in run_store.used_youtube_runs(self.account)])
+        self.assertEqual(["clip-1"], [run["source_clip_id"] for run in run_store.used_youtube_runs(self.account)])
         run_store.release_clip(first["run_id"])
-        self.assertIsNone(run_store.get_run(first["run_id"])["clip_id"])
+        self.assertIsNone(run_store.get_run(first["run_id"])["source_clip_id"])
 
     def test_simultaneous_claims_have_only_one_owner(self):
         run_id = clipper_state.create_ad_hoc_clip_run(
             account_id=self.account, local_date=self.now.date(), slot_at=self.now,
-            creator_id="creator", creator_name="Creator", platforms=["instagram"],
+            creator_id="creator", creator_name="Creator", platform="instagram",
         )
         barrier = threading.Barrier(2)
 
@@ -228,10 +258,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
             self.assertEqual(result, activation.schedule_cutover(self.account, self.now))
 
     def test_failed_execution_only_finalizes_its_own_stopped_worker(self):
-        run_id = clipper_state.create_ad_hoc_clip_run(
-            account_id=self.account, local_date=self.now.date(), slot_at=self.now,
-            creator_id="creator", creator_name="Creator", platforms=["instagram"],
-        )
+        run_id = self.queued_run()
         staged.claim_stage_run(run_id, self.account, "instagram", "a" * 64)
         with patch.object(clipper_state, "_platform_worker_units_inactive", return_value=True):
             self.assertFalse(clipper_state.finalize_failed_platform_run(run_id, "b" * 64))
@@ -246,10 +273,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
         self.assertEqual("publish_uncertain", clipper_state.get_clip_run(run_id)["stage"])
 
     def test_failed_execution_does_not_finalize_without_worker_evidence(self):
-        run_id = clipper_state.create_ad_hoc_clip_run(
-            account_id=self.account, local_date=self.now.date(), slot_at=self.now,
-            creator_id="creator", creator_name="Creator", platforms=["instagram"],
-        )
+        run_id = self.queued_run()
         owner = "a" * 64
         staged.claim_stage_run(run_id, self.account, "instagram", owner)
         with patch.object(clipper_state, "_platform_worker_units_inactive", side_effect=RuntimeError("uninspectable")):
@@ -264,21 +288,18 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
             staged.assert_stage_owner(run_id, owner, "source")
 
     def test_confirmed_publish_is_final(self):
-        run_id = clipper_state.create_ad_hoc_clip_run(
-            account_id=self.account, local_date=self.now.date(), slot_at=self.now,
-            creator_id="creator", creator_name="Creator", platforms=["instagram"],
-        )
+        run_id = self.queued_run()
         owner = "a" * 64
         staged.claim_stage_run(run_id, self.account, "instagram", owner)
         clipper_state.update_clip_run(run_id, stage="publisher")
-        seen_store.begin_publish(self.account, run_id, owner, "clip-1", "/queue/item")
+        run_store.begin_publish(self.account, run_id, owner, "clip-1", "/queue/item")
         with self.assertRaisesRegex(RuntimeError, "already has active"):
             staged.claim_stage_run(self.queued_run(), self.account, "instagram", "b" * 64)
-        seen_store.confirm_publish(self.account, run_id, owner, "clip-1")
+        run_store.confirm_publish(self.account, run_id, owner, "clip-1")
         run = clipper_state.get_clip_run(run_id)
-        self.assertEqual(("published", "clip-1"), (run["stage"], run["clip_id"]))
+        self.assertEqual(("published", "clip-1"), (run["stage"], run["source_clip_id"]))
         self.assertIsNotNone(run["published_at"])
-        self.assertIn("clip-1", seen_store.load_seen_ids(self.account))
+        self.assertIn("clip-1", run_store.used_clip_ids(self.account))
         with patch.object(clipper_state, "_platform_worker_units_inactive", return_value=True):
             self.assertFalse(clipper_state.finalize_failed_platform_run(run_id, owner))
         self.assertEqual("published", clipper_state.get_clip_run(run_id)["stage"])
@@ -286,15 +307,12 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
     def queued_run(self) -> str:
         return clipper_state.create_ad_hoc_clip_run(
             account_id=self.account, local_date=self.now.date(), slot_at=self.now,
-            creator_id="creator", creator_name="Creator", platforms=["instagram"],
+            creator_id="creator", creator_name="Creator", platform="instagram",
         )
 
     def test_cutover_refuses_unreconciled_uploads(self):
         self.register_account()
-        run_id = clipper_state.create_ad_hoc_clip_run(
-            account_id=self.account, local_date=self.now.date(), slot_at=self.now,
-            creator_id="creator", creator_name="Creator", platforms=["instagram"],
-        )
+        run_id = self.queued_run()
         clipper_state.update_clip_run(run_id, stage="publish_uncertain")
         with patch.object(activation, "selected_accounts", return_value=[self.account]), \
              patch.object(activation, "account_configs",
@@ -317,7 +335,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
         try:
             with connection:
                 with connection.cursor() as cursor:
-                    cursor.execute("UPDATE clipper.clip_runs SET stage='queued' WHERE run_id=%s", (run_id,))
+                    cursor.execute("UPDATE clipper.run SET stage='queued' WHERE run_id=%s", (run_id,))
         finally:
             connection.close()
 
@@ -336,8 +354,8 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
 
             def publish(run, runtime, path, owner):
                 self.assertEqual(run_dir, path)
-                seen_store.begin_publish(self.account, run["run_id"], owner, "clip-1", str(path))
-                seen_store.confirm_publish(self.account, run["run_id"], owner, "clip-1")
+                run_store.begin_publish(self.account, run["run_id"], owner, "clip-1", str(path))
+                run_store.confirm_publish(self.account, run["run_id"], owner, "clip-1")
                 clipper_state.update_clip_run(run["run_id"], stage="published")
 
             runtime = SimpleNamespace(account_name="Sample", queue_dir=queue_dir)

@@ -61,7 +61,7 @@ class AccountControlTests(unittest.TestCase):
                 clipper_state.create_ad_hoc_clip_run(
                     account_id="one", local_date=date(2026, 12, 28),
                     slot_at=datetime(2026, 12, 28, tzinfo=timezone.utc),
-                    creator_id="creator", creator_name="Creator", platforms=["instagram"],
+                    creator_id="creator", creator_name="Creator", platform="instagram",
                 )
         self.assertFalse(any(call.args[0].startswith("INSERT") for call in cursor.execute.call_args_list))
 

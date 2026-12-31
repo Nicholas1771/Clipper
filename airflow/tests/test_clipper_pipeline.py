@@ -27,7 +27,7 @@ def runtime(queue_dir: Path = Path("queue"), youtube_account_name: str | None = 
 
 class PlatformStateTests(unittest.TestCase):
     def test_missing_instagram_media_setup_fails_before_sourcing(self) -> None:
-        run = {"platforms": ["instagram"], "run_id": "sample"}
+        run = {"platform": "instagram", "run_id": "sample"}
         with (
             patch("clippublisher.config.AppConfig.from_runtime", return_value=MagicMock()),
             patch("clippublisher.media_storage.validate_instagram_media", side_effect=ValueError("media setup")),
@@ -49,14 +49,15 @@ class PlatformStateTests(unittest.TestCase):
                  patch("clipsourcer.service.ClipSourcerService", sourcer), \
                  patch.object(clipper_pipeline, "update_clip_run") as update:
                 result = clipper_pipeline._source_clip(
-                    {"platforms": ["youtube"], "run_id": "sample"}, runtime(queue_dir),
+                    {"platform": "youtube", "run_id": "sample"}, runtime(queue_dir),
                 )
         self.assertEqual(queue_dir / "item", result)
         update.assert_called_once_with("sample", stage="ai", queue_run_dir=str(queue_dir / "item"))
 
     def test_replay_without_upload_is_reported_as_failure(self) -> None:
         run = {
-            "run_id": "sample-20261227-youtube_replay-000", "clip_id": "clip", "queue_run_dir": "Archive/clip",
+            "run_id": "sample-20261227-youtube_replay-000", "source_clip_id": "clip",
+            "queue_run_dir": "Archive/clip",
             "slot_at": datetime.fromisoformat("2026-12-27T11:00:00-05:00"),
         }
         replay = MagicMock()
@@ -74,7 +75,7 @@ class PlatformStateTests(unittest.TestCase):
 
     def test_replay_slot_without_a_clip_is_skipped_without_upload(self) -> None:
         run = {
-            "run_id": "sample-20261227-youtube_replay-000", "clip_id": None, "queue_run_dir": None,
+            "run_id": "sample-20261227-youtube_replay-000", "source_clip_id": None, "queue_run_dir": None,
             "slot_at": datetime.fromisoformat("2026-12-27T11:00:00-05:00"),
         }
         replay = MagicMock()
@@ -91,18 +92,18 @@ class PlatformStateTests(unittest.TestCase):
     def test_only_platform_adhoc_youtube_uses_direct_publish(self) -> None:
         publisher = MagicMock()
         publisher.process_one_ready_item.return_value = True
-        for key, platforms, expected in (
-            ("platform-adhoc-123", ["youtube"], True),
-            ("platform-adhoc-123", ["instagram"], False),
-            ("youtube-000", ["youtube"], False),
-            ("adhoc-123", ["youtube"], False),
+        for key, platform, expected in (
+            ("platform-adhoc-123", "youtube", True),
+            ("platform-adhoc-123", "instagram", False),
+            ("youtube-000", "youtube", False),
+            ("adhoc-123", "youtube", False),
         ):
-            with self.subTest(key=key, platforms=platforms), \
+            with self.subTest(key=key, platform=platform), \
                  patch("clippublisher.config.AppConfig.from_runtime", return_value=MagicMock()), \
                  patch("clippublisher.runner.QueuePublisherRunner", return_value=publisher), \
                  patch.object(clipper_pipeline, "update_clip_run"):
                 clipper_pipeline._publish_clip(
-                    {"run_id": "sample", "account_id": "sample", "slot_key": key, "platforms": platforms},
+                    {"run_id": "sample", "account_id": "sample", "slot_key": key, "platform": platform},
                     runtime(), Path("item"), "a" * 64,
                 )
                 self.assertEqual(expected, publisher.process_one_ready_item.call_args.kwargs["direct_youtube"])
@@ -112,11 +113,11 @@ class PlatformStateTests(unittest.TestCase):
         class Config:
             watermark_text: str = "InstagramName"
 
-        for platforms, expected in ((["youtube"], "YouTubeName"), (["instagram"], "InstagramName")):
-            with self.subTest(platforms=platforms), \
+        for platform, expected in (("youtube", "YouTubeName"), ("instagram", "InstagramName")):
+            with self.subTest(platform=platform), \
                  patch("clipeditor.config.AppConfig.from_runtime", return_value=Config()):
                 self.assertEqual(
-                    expected, clipper_pipeline._editor_config({"platforms": platforms}, runtime()).watermark_text,
+                    expected, clipper_pipeline._editor_config({"platform": platform}, runtime()).watermark_text,
                 )
 
     def test_publisher_tracks_clip_identity_at_external_boundaries(self) -> None:
@@ -124,11 +125,11 @@ class PlatformStateTests(unittest.TestCase):
         publisher.process_one_ready_item.return_value = True
         with patch("clippublisher.config.AppConfig.from_runtime", return_value=MagicMock()), \
              patch("clippublisher.runner.QueuePublisherRunner", return_value=publisher), \
-             patch("common.seen_store.begin_publish") as begin, \
-             patch("common.seen_store.confirm_publish") as confirm, \
+             patch("common.run_store.begin_publish") as begin, \
+             patch("common.run_store.confirm_publish") as confirm, \
              patch.object(clipper_pipeline, "update_clip_run"):
             clipper_pipeline._publish_clip(
-                {"run_id": "run", "account_id": "sample", "slot_key": "instagram-000", "platforms": ["instagram"]},
+                {"run_id": "run", "account_id": "sample", "slot_key": "instagram-000", "platform": "instagram"},
                 runtime(), Path("item"), "a" * 64,
             )
             callbacks = publisher.process_one_ready_item.call_args.kwargs

@@ -44,8 +44,8 @@ class PlatformPlanTests(unittest.TestCase):
         yt = build_platform_plan("sample", "youtube", self.config, self.now, rng=random.Random(3))
         self.assertEqual(3, len(ig["slots"]))
         self.assertEqual(2, len(yt["slots"]))
-        self.assertTrue(all(slot["platforms"] == ["instagram"] for slot in ig["slots"]))
-        self.assertTrue(all(slot["platforms"] == ["youtube"] for slot in yt["slots"]))
+        self.assertTrue(all(slot["platform"] == "instagram" for slot in ig["slots"]))
+        self.assertTrue(all(slot["platform"] == "youtube" for slot in yt["slots"]))
         self.assertTrue(all(10 <= datetime.fromisoformat(slot["slot_at"]).hour < 22 for slot in ig["slots"]))
         self.assertTrue(all(8 <= datetime.fromisoformat(slot["slot_at"]).hour < 10 for slot in yt["slots"]))
         self.assertTrue(set(slot["run_id"] for slot in ig["slots"]).isdisjoint(slot["run_id"] for slot in yt["slots"]))
@@ -59,7 +59,7 @@ class PlatformPlanTests(unittest.TestCase):
         plan = build_platform_plan("sample", "youtube", config, self.now, rng=random.Random(1))
         self.assertIn(len(plan["slots"]), (1, 2))
         self.assertTrue(all(slot["kind"] == "youtube_replay" for slot in plan["slots"]))
-        self.assertTrue(all(slot["platforms"] == ["youtube"] for slot in plan["slots"]))
+        self.assertTrue(all(slot["platform"] == "youtube" for slot in plan["slots"]))
         self.assertTrue(all(not slot["creator_id"] for slot in plan["slots"]))
 
     def test_rejects_bad_inputs(self):
@@ -85,9 +85,9 @@ class PlatformPlanTests(unittest.TestCase):
         with patch.dict(sys.modules, {"psycopg2": psycopg, "psycopg2.extras": extras}), \
              patch.object(clipper_platform_plan, "connect_state_db", return_value=connection):
             self.assertEqual(plan, persist_platform_plan(plan))
-        inserts = [call for call in cursor.execute.call_args_list if call.args[0].startswith("INSERT INTO clipper.clip_runs")]
+        inserts = [call for call in cursor.execute.call_args_list if call.args[0].startswith("INSERT INTO clipper.clip ")]
         self.assertEqual(2, len(inserts))
-        self.assertTrue(all(call.args[1][6] == ["youtube"] for call in inserts))
+        self.assertTrue(all(call.args[1][6] == "youtube" for call in inserts))
 
     def test_persistence_rejects_conflicting_existing_run(self):
         plan = build_platform_plan("sample", "youtube", self.config, self.now, rng=random.Random(3))
@@ -119,12 +119,12 @@ class PlatformPlanTests(unittest.TestCase):
         with patch.dict(sys.modules, {"psycopg2": psycopg, "psycopg2.extras": extras}), \
              patch.object(clipper_platform_plan, "connect_state_db", return_value=connection):
             self.assertEqual(existing, persist_platform_plan(requested))
-        self.assertFalse(any(call.args[0].startswith("INSERT INTO clipper.clip_runs")
+        self.assertFalse(any(call.args[0].startswith("INSERT INTO clipper.clip ")
                              for call in cursor.execute.call_args_list))
 
     def test_rejects_multi_platform_slot_before_opening_database(self):
         plan = build_platform_plan("sample", "instagram", self.config, self.now, rng=random.Random(3))
-        plan["slots"][0]["platforms"].append("youtube")
+        plan["slots"][0]["platform"] = "youtube"
         with patch.object(clipper_platform_plan, "connect_state_db") as connect:
             with self.assertRaisesRegex(ValueError, "exactly one platform"):
                 persist_platform_plan(plan)

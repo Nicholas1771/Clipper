@@ -32,18 +32,13 @@ def create_run(account_id: str, creator_id: str, requested_platform: str) -> str
     platform = requested_platform.strip().lower()
     if platform not in {"instagram", "youtube"}:
         raise ValueError("Choose exactly one platform: instagram or youtube.")
-    platforms = [platform]
     available = set()
     if account["instagram_account_name"]:
         available.add("instagram")
     if creator["youtube_posts_per_day"] > 0:
         available.add("youtube")
-    unavailable = set(platforms) - available
-    if unavailable:
-        raise ValueError(
-            f"Selected platform(s) are not configured for this account and creator: "
-            f"{', '.join(sorted(unavailable))}."
-        )
+    if platform not in available:
+        raise ValueError(f"Selected platform is not configured for this account and creator: {platform}.")
 
     timezone_name = account["timezone"]
     local_now = datetime.now(ZoneInfo(timezone_name))
@@ -53,7 +48,7 @@ def create_run(account_id: str, creator_id: str, requested_platform: str) -> str
         slot_at=local_now,
         creator_id=creator["id"],
         creator_name=creator["settings"]["STREAMER_NAME"],
-        platforms=platforms,
+        platform=platform,
     )
 
 

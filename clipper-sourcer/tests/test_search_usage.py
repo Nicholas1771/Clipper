@@ -58,9 +58,9 @@ class SearchUsageTests(unittest.TestCase):
         run_id = uuid4().hex
         with reporting_store._connection() as db, db.cursor() as cursor:
             cursor.execute(
-                "INSERT INTO clipper.clip_runs (run_id, account_id, local_date, slot_key, slot_at, kind, stage, "
-                "platforms, creator_id, creator_name) VALUES (%s, %s, current_date, %s, now(), 'clip', 'source', "
-                "'[\"instagram\"]', 'creator', 'Creator')",
+                "INSERT INTO clipper.clip (run_id, account_id, local_date, slot_key, slot_at, kind, stage, "
+                "platform, creator_id, creator_name) VALUES (%s, %s, current_date, %s, now(), 'clip', 'source', "
+                "'instagram', 'creator', 'Creator')",
                 (run_id, self.account, run_id),
             )
         return run_id

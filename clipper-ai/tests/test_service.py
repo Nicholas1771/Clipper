@@ -29,7 +29,7 @@ class PostgresStateTests(unittest.TestCase):
         self.enterContext(patch.object(
             run_store, "folder_runs", side_effect=lambda account=None: dict(self.runs),
         ))
-        self.enterContext(patch.object(run_store, "current_run", return_value={"platforms": ["instagram"]}))
+        self.enterContext(patch.object(run_store, "current_run", return_value={"platform": "instagram"}))
 
 
 class ClipAITests(PostgresStateTests):

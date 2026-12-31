@@ -826,9 +826,9 @@ class ClipAIService:
             )
             hashtags = clip_context["hashtags"]
             (ai_dir / "transcript.txt").write_text(clip_context["transcript"], encoding="utf-8")
-            platforms = run_store.current_run()["platforms"]
+            platform = run_store.current_run()["platform"]
             # In instagram_top mode any Instagram post may be replayed to YouTube the next day.
-            needs_youtube = YOUTUBE in platforms or self.config.youtube_selection_mode == "instagram_top"
+            needs_youtube = platform == YOUTUBE or self.config.youtube_selection_mode == "instagram_top"
             youtube_description = (
                 self._write_youtube_files(run_dir, clip_context, summary) if needs_youtube else None
             )
@@ -845,7 +845,7 @@ class ClipAIService:
                 "context_sufficient": context_sufficient,
                 "hashtags": hashtags,
                 "summary": summary,
-                "platforms": platforms,
+                "platform": platform,
                 "youtube_description": youtube_description,
                 "updated_at": datetime.now(self._tz).isoformat(),
             }

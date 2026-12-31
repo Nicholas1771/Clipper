@@ -22,7 +22,7 @@ from common.run_store import ACTIVE_STAGES
 def reconcile_publish(
     account_id: str,
     run_id: str,
-    clip_id: str,
+    source_clip_id: str,
     outcome: str,
     *,
     worker_stopped: bool,
@@ -31,9 +31,8 @@ def reconcile_publish(
         raise ValueError("Invalid account identifier.")
     if not isinstance(run_id, str) or not re.fullmatch(r"[a-z0-9_-]{1,250}", run_id):
         raise ValueError("Invalid run identifier.")
-    if not isinstance(clip_id, str) or clip_id != clip_id.strip() or not clip_id or len(clip_id) > 500 or any(
-        ord(char) < 32 or ord(char) == 127 for char in clip_id
-    ):
+    if (not isinstance(source_clip_id, str) or source_clip_id != source_clip_id.strip() or not source_clip_id
+            or len(source_clip_id) > 500 or any(ord(char) < 32 or ord(char) == 127 for char in source_clip_id)):
         raise ValueError("Clip ID must be a nonempty single-line value without surrounding whitespace.")
     if outcome not in {"published", "not_published"}:
         raise ValueError("Outcome must be published or not_published.")
@@ -48,7 +47,7 @@ def reconcile_publish(
                 if not account_is_paused(cursor, account_id):
                     raise RuntimeError("Pause the account before reconciling a publish.")
                 cursor.execute(
-                    "SELECT account_id, kind, stage, slot_key, clip_id FROM clipper.clip_runs "
+                    "SELECT account_id, kind, stage, slot_key, source_clip_id FROM clipper.run "
                     "WHERE run_id = %s FOR UPDATE",
                     (run_id,),
                 )
@@ -59,24 +58,18 @@ def reconcile_publish(
                 if is_platform_run(run[3]) and not _platform_worker_units_inactive(account_id, run_id):
                     raise RuntimeError("The pipeline worker is still active; no changes were made.")
                 cursor.execute(
-                    "SELECT run_id FROM clipper.clip_runs WHERE account_id = %s AND stage = ANY(%s) LIMIT 1",
+                    "SELECT run_id FROM clipper.run WHERE account_id = %s AND stage = ANY(%s) LIMIT 1",
                     (account_id, list(ACTIVE_STAGES)),
                 )
                 if cursor.fetchone() is not None:
                     raise RuntimeError("The account still has active work; no changes were made.")
-                if run[4] is not None and run[4] != clip_id:
+                if run[4] is not None and run[4] != source_clip_id:
                     raise RuntimeError("The supplied clip does not match the run's clip.")
-                if outcome == "published":
-                    cursor.execute(
-                        "INSERT INTO clipper.seen_history (account_id, clip_id) VALUES (%s, %s) "
-                        "ON CONFLICT DO NOTHING",
-                        (account_id, clip_id),
-                    )
                 cursor.execute(
-                    "UPDATE clipper.clip_runs SET stage = %s, clip_id = %s, "
+                    "UPDATE clipper.run SET stage = %s, source_clip_id = %s, "
                     "published_at = CASE WHEN %s THEN COALESCE(published_at, now()) ELSE published_at END, "
                     "error = %s, updated_at = now() WHERE run_id = %s AND stage = 'publish_uncertain'",
-                    ("published" if outcome == "published" else "failed", clip_id, outcome == "published",
+                    ("published" if outcome == "published" else "failed", source_clip_id, outcome == "published",
                      "Manually reconciled.", run_id),
                 )
                 if cursor.rowcount != 1:
@@ -89,12 +82,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Reconcile an uncertain clip publish after checking the platform.")
     parser.add_argument("--account", required=True)
     parser.add_argument("--run-id", required=True)
-    parser.add_argument("--clip-id", required=True)
+    parser.add_argument("--source-clip-id", required=True)
     parser.add_argument("--outcome", required=True, choices=("published", "not_published"))
     parser.add_argument("--verified-worker-stopped", action="store_true")
     args = parser.parse_args()
     reconcile_publish(
-        args.account, args.run_id, args.clip_id, args.outcome,
+        args.account, args.run_id, args.source_clip_id, args.outcome,
         worker_stopped=args.verified_worker_stopped,
     )
     print(f"Reconciled {args.run_id} as {args.outcome}; account remains paused.")

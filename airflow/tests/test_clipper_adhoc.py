@@ -23,7 +23,7 @@ class AdHocRunTests(unittest.TestCase):
         self.assertEqual("sampleclips", kwargs["account_id"])
         self.assertEqual("samplecreator", kwargs["creator_id"])
         self.assertEqual("Sample Creator", kwargs["creator_name"])
-        self.assertEqual(["instagram"], kwargs["platforms"])
+        self.assertEqual("instagram", kwargs["platform"])
         self.assertIsInstance(kwargs["local_date"], date)
         self.assertIsInstance(kwargs["slot_at"], datetime)
 

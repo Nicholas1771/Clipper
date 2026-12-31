@@ -16,7 +16,7 @@ def send_schedule_email(account_id: str, platform: str, now: datetime) -> None:
         try:
             with connection, connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT slot_at, stage, creator_name FROM clipper.clip_runs "
+                    "SELECT slot_at, stage, creator_name FROM clipper.run "
                     "WHERE account_id=%s AND local_date=%s AND slot_key LIKE %s ORDER BY slot_at, slot_key",
                     (account_id, now.date(), f"{platform}-%"),
                 )

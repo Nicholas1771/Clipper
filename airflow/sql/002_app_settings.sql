@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS clipper.app_settings (
     facebook_app_id text NOT NULL DEFAULT '',
     youtube_client_id text NOT NULL DEFAULT '',
     instagram_insights_api_version text NOT NULL DEFAULT 'v24.0',
+    -- Posts with more views than this are tracked in clip.post_view_count.
+    post_view_threshold integer NOT NULL DEFAULT 1000 CHECK (post_view_threshold >= 0),
     media_base_url text NOT NULL DEFAULT '',
     r2_account_id text NOT NULL DEFAULT '',
     r2_bucket_name text NOT NULL DEFAULT '',
@@ -49,6 +51,8 @@ CREATE TABLE IF NOT EXISTS clipper.app_settings (
     alert_email_to text NOT NULL DEFAULT '',
     alert_email_timeout_seconds integer NOT NULL DEFAULT 20
 );
+ALTER TABLE clipper.app_settings
+    ADD COLUMN IF NOT EXISTS post_view_threshold integer NOT NULL DEFAULT 1000 CHECK (post_view_threshold >= 0);
 INSERT INTO clipper.app_settings (id) VALUES (true) ON CONFLICT DO NOTHING;
 
 GRANT SELECT ON clipper.app_settings TO ubuntu, airflow;

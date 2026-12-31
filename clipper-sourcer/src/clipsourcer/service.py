@@ -18,8 +18,8 @@ from clipsourcer.models import ClipCandidate
 from clipsourcer.scoring import has_minimum_views, is_recent, matches_keyword, rank_candidates, viral_score
 from clipsourcer.storage import load_seen_ids, write_manifest
 from common.creators import config_for_creator, creator_for_run, creator_payload
-from common.job import current_account
 from common import candidate_store, run_store
+from common.job import current_account, current_job
 from clipsourcer.branding import has_source_kick_branding
 from common.alerts import send_email_alert, send_scheduled_failure_alert
 from common.platforms import PLATFORM_LABELS
@@ -51,6 +51,23 @@ def _log_play_count_distribution(candidates: list[ClipCandidate]) -> None:
 
     distribution = ", ".join(f"{label}: {count}" for label, count in zip(buckets, counts))
     logger.info("Search result play-count distribution (total=%s): %s", len(candidates), distribution)
+
+
+def _source_fields(candidate: ClipCandidate, score: float) -> dict[str, Any]:
+    """What the clip looked like when it was picked, as stored on its clipper.clip row."""
+    age_hours = (datetime.now(timezone.utc) - candidate.created_at).total_seconds() / 3600
+    return {
+        "source_clip_id": candidate.clip_id,
+        "source_url": candidate.url or None,
+        "source_account_name": candidate.author_handle or None,
+        "source_clip_view_count": candidate.plays,
+        "source_likes": candidate.likes,
+        "source_shares": candidate.shares,
+        "source_comments": candidate.comments,
+        "source_saves": candidate.saves,
+        "source_clip_age_hours": round(age_hours, 2),
+        "viral_score": score,
+    }
 
 
 def _log_candidate_diagnostics(
@@ -164,13 +181,14 @@ class ClipSourcerService:
             raise RuntimeError("Candidate state requires an explicitly selected creator.")
         return current_account(), creator
 
-    def _load_attempted_candidates(self) -> set[str]:
-        return candidate_store.load_attempted_ids(*self._candidate_identity())
+    def _claim_candidate(self, candidate: ClipCandidate, score: float, used_ids: set[str]) -> bool:
+        claimed = run_store.claim_clip(current_job().run_id, _source_fields(candidate, score))
+        used_ids.add(candidate.clip_id)
+        return claimed
 
-    def _reserve_candidate(self, clip_id: str, attempted_ids: set[str]) -> bool:
-        reserved = candidate_store.reserve_candidate(*self._candidate_identity(), clip_id)
-        attempted_ids.add(clip_id)
-        return reserved
+    def _reject_candidate(self, candidate: ClipCandidate, score: float, used_ids: set[str], reason: str) -> None:
+        run_store.reject_clip(current_job().run_id, _source_fields(candidate, score), reason)
+        used_ids.add(candidate.clip_id)
 
     def _candidate_cache_scope(self) -> str:
         scope_fields: dict[str, str | int] = {
@@ -246,10 +264,10 @@ class ClipSourcerService:
             )
 
     def _save_remaining_candidates(
-        self, ranked: list[tuple[ClipCandidate, float]], attempted_ids: set[str]
+        self, ranked: list[tuple[ClipCandidate, float]], used_ids: set[str]
     ) -> None:
         self._save_candidate_cache(
-            [candidate for candidate, _score in ranked if candidate.clip_id not in attempted_ids],
+            [candidate for candidate, _score in ranked if candidate.clip_id not in used_ids],
             log_candidates=False,
         )
 
@@ -265,12 +283,9 @@ class ClipSourcerService:
             self.config.minimum_view_count,
         )
         seen_ids = load_seen_ids()
-        logger.info("Loaded %s previously sourced clip ID%s.", len(seen_ids), "" if len(seen_ids) == 1 else "s")
-        attempted_ids = self._load_attempted_candidates()
-        excluded_ids = seen_ids | attempted_ids
-        logger.info("Loaded %s previously attempted candidate IDs (separate from published seen history).", len(attempted_ids))
+        logger.info("Loaded %s previously used clip ID%s.", len(seen_ids), "" if len(seen_ids) == 1 else "s")
         now_utc = datetime.now(timezone.utc)
-        candidates = self._load_candidate_cache(excluded_ids, now_utc)
+        candidates = self._load_candidate_cache(seen_ids, now_utc)
         logger.info("Candidate cache size at sourcing start: %s unseen, unexpired clip(s).", len(candidates))
         origin = "Cached"
         if candidates:
@@ -294,7 +309,7 @@ class ClipSourcerService:
             minimum_view_count=self.config.minimum_view_count,
             seen_ids=seen_ids,
         )
-        unseen_ranked = [(candidate, score) for candidate, score in ranked if candidate.clip_id not in excluded_ids]
+        unseen_ranked = [(candidate, score) for candidate, score in ranked if candidate.clip_id not in seen_ids]
         if not unseen_ranked and origin == "Cached":
             logger.info("Candidate source: search; fetching new results because cached clips no longer pass eligibility filters.")
             raw_items = self.fetch_items(self.config)
@@ -309,7 +324,7 @@ class ClipSourcerService:
                 minimum_view_count=self.config.minimum_view_count,
                 seen_ids=seen_ids,
             )
-            unseen_ranked = [(candidate, score) for candidate, score in ranked if candidate.clip_id not in excluded_ids]
+            unseen_ranked = [(candidate, score) for candidate, score in ranked if candidate.clip_id not in seen_ids]
 
         _log_candidate_diagnostics(
             candidates,
@@ -335,7 +350,7 @@ class ClipSourcerService:
             elif not ranked:
                 reason = "no candidates met the lookback, keyword, and minimum-view requirements"
             else:
-                reason = "all eligible candidates were already seen or marked as attempted"
+                reason = "all eligible candidates were already used or rejected"
             logger.info("No eligible new clip found in this attempt: %s.", reason)
             return SourcingCycleOutcome(
                 status="no_match",
@@ -348,12 +363,12 @@ class ClipSourcerService:
         require_branding = self.config.require_source_kick_branding
         screening_errors = 0
         for best_candidate, score in unseen_ranked:
-            if best_candidate.clip_id in attempted_ids:
+            if best_candidate.clip_id in seen_ids:
                 continue
             if self._out_of_time():
                 download_failures.append("the sourcing time budget ran out before another clip could be tried")
                 break
-            # Branded sources are reserved only after screening, so a detector outage does not reject them.
+            # Branded sources are claimed only after screening, so a detector outage does not reject them.
             downloaded_video_path = None
             download_error: Exception | None = None
             if require_branding:
@@ -376,15 +391,15 @@ class ClipSourcerService:
                         downloaded_video_path.unlink(missing_ok=True)
                         logger.info("Skipping clip %s: required source Kick branding is absent.", best_candidate.clip_id)
                         download_failures.append(f"clip {best_candidate.clip_id}: required Kick branding is absent")
-                        self._reserve_candidate(best_candidate.clip_id, attempted_ids)
-                        self._save_remaining_candidates(unseen_ranked, attempted_ids)
+                        self._reject_candidate(best_candidate, score, seen_ids, "Required source Kick branding is absent.")
+                        self._save_remaining_candidates(unseen_ranked, seen_ids)
                         continue
-            if not self._reserve_candidate(best_candidate.clip_id, attempted_ids):
-                logger.info("Skipping candidate %s because it was already reserved.", best_candidate.clip_id)
+            if not self._claim_candidate(best_candidate, score, seen_ids):
+                logger.info("Skipping candidate %s because it was already used.", best_candidate.clip_id)
                 if downloaded_video_path is not None:
                     downloaded_video_path.unlink(missing_ok=True)
                 continue
-            self._save_remaining_candidates(unseen_ranked, attempted_ids)
+            self._save_remaining_candidates(unseen_ranked, seen_ids)
             if origin == "Cached":
                 logger.info(
                     "Using candidate from cache: id=%s author=%s views=%s viral_score=%.2f posted=%s url=%s",
@@ -410,11 +425,13 @@ class ClipSourcerService:
             if download_error is not None:
                 logger.warning("Skipping clip %s because video download failed: %s", best_candidate.clip_id, download_error)
                 download_failures.append(f"clip {best_candidate.clip_id}: {download_error}")
+                self._reject_candidate(best_candidate, score, seen_ids, f"Video download failed: {download_error}")
                 continue
 
             if (require_branding or self.config.download_video_files) and downloaded_video_path is None:
                 logger.warning("Skipping clip %s because no source video file was produced.", best_candidate.clip_id)
                 download_failures.append(f"clip {best_candidate.clip_id}: no source video file was produced")
+                self._reject_candidate(best_candidate, score, seen_ids, "No source video file was produced.")
                 continue
 
             manifest_path = write_manifest(
@@ -463,7 +480,7 @@ class ClipSourcerService:
             if run["creator_id"] != creator.name:
                 run_store.update_run(run["run_id"], creator_id=creator.name, creator_name=creator.display_name)
         scheduled_for = run["slot_at"].astimezone(self._tz).isoformat()
-        platforms = run["platforms"]
+        platforms = [run["platform"]]
         outcome = self._run_once(run)
         if outcome.status == "source_failed":
             send_scheduled_failure_alert(

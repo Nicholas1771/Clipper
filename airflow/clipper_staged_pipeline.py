@@ -43,15 +43,15 @@ def claim_stage_run(run_id: str, account_id: str, platform: str, owner: str) -> 
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT account_id, platforms, kind, stage, slot_key FROM clipper.clip_runs "
+                    "SELECT account_id, platform, kind, stage, slot_key FROM clipper.run "
                     "WHERE run_id = %s FOR UPDATE",
                     (run_id,),
                 )
                 row = cursor.fetchone()
                 if row is None:
                     raise ValueError("Clip run does not exist.")
-                account, platforms, kind, stage, slot_key = row
-                if account != account_id or platforms != [platform]:
+                account, run_platform, kind, stage, slot_key = row
+                if account != account_id or run_platform != platform:
                     raise ValueError("Run does not belong to the requested account and platform.")
                 if not is_platform_run(slot_key):
                     raise ValueError("Legacy runs cannot be executed by a platform DAG.")
@@ -62,14 +62,14 @@ def claim_stage_run(run_id: str, account_id: str, platform: str, owner: str) -> 
                 if platform_is_stopped(cursor, account_id, platform):
                     raise RuntimeError(f"Account {account_id} is stopped or has no {platform} account.")
                 cursor.execute(
-                    "SELECT run_id FROM clipper.clip_runs WHERE account_id = %s "
+                    "SELECT run_id FROM clipper.run WHERE account_id = %s "
                     "AND run_id <> %s AND stage = ANY(%s) LIMIT 1",
                     (account_id, run_id, list(WORKING_STAGES)),
                 )
                 if cursor.fetchone() is not None:
                     raise RuntimeError(f"Account {account_id} already has active pipeline work.")
                 cursor.execute(
-                    "UPDATE clipper.clip_runs SET stage = 'source', "
+                    "UPDATE clipper.run SET stage = 'source', "
                     "execution_owner = %s, updated_at = now() "
                     "WHERE run_id = %s AND stage = 'queued' AND execution_owner IS NULL",
                     (owner, run_id),
@@ -93,7 +93,7 @@ def assert_stage_owner(run_id: str, owner: str, stage: str) -> None:
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT execution_owner, stage FROM clipper.clip_runs WHERE run_id = %s FOR UPDATE",
+                    "SELECT execution_owner, stage FROM clipper.run WHERE run_id = %s FOR UPDATE",
                     (run_id,),
                 )
                 row = cursor.fetchone()
@@ -111,7 +111,7 @@ def execute_stage(run_id: str, account_id: str, platform: str, stage: str, owner
     run = get_clip_run(run_id)
     if run is None:
         raise ValueError("Clip run does not exist.")
-    if run["account_id"] != account_id or run["platforms"] != [platform]:
+    if run["account_id"] != account_id or run["platform"] != platform:
         raise ValueError("Run does not belong to the requested account and platform.")
     if not is_platform_run(run["slot_key"]):
         raise ValueError("Legacy runs cannot be executed by a platform DAG.")

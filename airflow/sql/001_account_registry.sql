@@ -56,34 +56,60 @@ GRANT SELECT, INSERT, UPDATE ON clipper.account, clipper.account_creator TO airf
 GRANT SELECT, UPDATE (status, platform_start_date) ON clipper.account TO ubuntu;
 GRANT SELECT ON clipper.account_creator TO ubuntu;
 
-CREATE TABLE IF NOT EXISTS clipper.clip_runs (
-    run_id text PRIMARY KEY,
+-- One row per run (a planned or manual post), plus one 'rejected' row for every
+-- source clip that a run turned down. A clip is never picked twice.
+CREATE TABLE IF NOT EXISTS clipper.clip (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    run_id text NOT NULL,
     account_id text NOT NULL,
     local_date date NOT NULL,
     slot_key text NOT NULL,
     slot_at timestamptz NOT NULL,
     kind text NOT NULL CHECK (kind IN ('clip', 'youtube_replay')),
+    platform text NOT NULL CHECK (platform IN ('instagram', 'youtube')),
     -- Where the run is; see common/run_store.py.
-    stage text NOT NULL CONSTRAINT clip_runs_stage_check CHECK (stage IN (
+    stage text NOT NULL CONSTRAINT clip_stage_check CHECK (stage IN (
         'pending', 'queued', 'source', 'ai', 'editor', 'publisher', 'publishing',
-        'published', 'skipped', 'failed', 'publish_uncertain'
+        'published', 'skipped', 'failed', 'publish_uncertain', 'rejected'
     )),
-    platforms jsonb NOT NULL DEFAULT '[]'::jsonb,
+    rejection_reason text,
     creator_id text NOT NULL DEFAULT '',
     creator_name text NOT NULL DEFAULT '',
     queue_run_dir text,
-    clip_id text,
-    media_id text,
+    -- The source (TikTok) clip, as it was when it was picked.
+    source_clip_id text,
+    source_url text,
+    source_account_name text,
+    source_clip_view_count bigint,
+    source_likes bigint,
+    source_shares bigint,
+    source_comments bigint,
+    source_saves bigint,
+    source_clip_age_hours double precision,
+    viral_score double precision,
+    -- The post: Instagram media ID or YouTube video ID.
+    post_id text,
     post_url text,
     published_at timestamptz,
+    post_view_count bigint,
+    post_views_checked_at timestamptz,
     error text,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     execution_owner text,
-    UNIQUE (account_id, local_date, slot_key)
+    CONSTRAINT clip_rejection_check CHECK ((stage = 'rejected') = (rejection_reason IS NOT NULL)),
+    CONSTRAINT clip_rejected_source_check CHECK (stage <> 'rejected' OR source_clip_id IS NOT NULL)
 );
 
-CREATE INDEX IF NOT EXISTS clip_runs_stage_idx
-    ON clipper.clip_runs (stage, slot_at);
+CREATE UNIQUE INDEX IF NOT EXISTS clip_run_idx ON clipper.clip (run_id) WHERE stage <> 'rejected';
+CREATE UNIQUE INDEX IF NOT EXISTS clip_slot_idx
+    ON clipper.clip (account_id, local_date, slot_key) WHERE stage <> 'rejected';
+CREATE UNIQUE INDEX IF NOT EXISTS clip_source_idx
+    ON clipper.clip (account_id, source_clip_id) WHERE kind = 'clip' AND stage <> 'rejected';
+CREATE INDEX IF NOT EXISTS clip_source_lookup_idx ON clipper.clip (account_id, source_clip_id);
+CREATE INDEX IF NOT EXISTS clip_stage_idx ON clipper.clip (stage, slot_at);
 
-GRANT SELECT, INSERT, UPDATE ON clipper.clip_runs TO airflow, ubuntu;
+-- The runs, without the rejected clips. Run queries read and update this.
+CREATE OR REPLACE VIEW clipper.run AS SELECT * FROM clipper.clip WHERE stage <> 'rejected';
+
+GRANT SELECT, INSERT, UPDATE ON clipper.clip, clipper.run TO airflow, ubuntu;

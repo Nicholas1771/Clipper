@@ -20,7 +20,7 @@ RUNTIME = SimpleNamespace(account_name="Sample", queue_dir=Path("queue"))
 
 def clip_run(stage="source"):
     return {
-        "run_id": "sample-clip", "account_id": "sample", "platforms": ["instagram"],
+        "run_id": "sample-clip", "account_id": "sample", "platform": "instagram",
         "slot_key": "instagram-000",
         "stage": stage, "kind": "clip",
         "slot_at": datetime.now(timezone.utc), "queue_run_dir": str(Path("queue") / "item"),
@@ -110,7 +110,7 @@ class StagedPipelineTests(unittest.TestCase):
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [
-            ("sample", ["instagram"], "clip", "queued", "instagram-000"),
+            ("sample", "instagram", "clip", "queued", "instagram-000"),
             None,
             ("another-run",),
         ]

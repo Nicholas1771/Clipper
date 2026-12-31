@@ -12,7 +12,7 @@ class PlatformWorkerRecoveryTests(unittest.TestCase):
     def test_only_unclaimed_queued_run_with_inactive_workers_is_retryable(self):
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = ("sample", ["instagram"], "instagram-000", "queued", None)
+        cursor.fetchone.return_value = ("sample", "instagram", "instagram-000", "queued", None)
         with patch.object(clipper_state, "connect_state_db", return_value=connection), \
              patch.object(clipper_state, "_platform_worker_units_inactive", return_value=True) as inactive:
             self.assertTrue(clipper_state.source_retry_is_safe("sample-run", "sample", "instagram"))
@@ -25,7 +25,7 @@ class PlatformWorkerRecoveryTests(unittest.TestCase):
             with self.subTest(stage=stage, owner=owner):
                 connection = MagicMock()
                 cursor = connection.cursor.return_value.__enter__.return_value
-                cursor.fetchone.return_value = ("sample", ["instagram"], "instagram-000", stage, owner)
+                cursor.fetchone.return_value = ("sample", "instagram", "instagram-000", stage, owner)
                 with patch.object(clipper_state, "connect_state_db", return_value=connection), \
                      patch.object(clipper_state, "_platform_worker_units_inactive") as inactive:
                     self.assertFalse(clipper_state.source_retry_is_safe("sample-run", "sample", "instagram"))
@@ -34,7 +34,7 @@ class PlatformWorkerRecoveryTests(unittest.TestCase):
     def test_active_worker_and_mismatched_run_are_not_retryable(self):
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = ("sample", ["instagram"], "instagram-000", "queued", None)
+        cursor.fetchone.return_value = ("sample", "instagram", "instagram-000", "queued", None)
         with patch.object(clipper_state, "connect_state_db", return_value=connection), \
              patch.object(clipper_state, "_platform_worker_units_inactive", return_value=False):
             self.assertFalse(clipper_state.source_retry_is_safe("sample-run", "sample", "instagram"))

@@ -50,10 +50,9 @@ def next_run_text(queue_dir: Path, tz_name: str, *, replay: bool = False) -> str
         run = get_clip_run(run_id)
         if run is None or run["account_id"] != account:
             raise RuntimeError("The Airflow run does not belong to the selected account.")
-        platforms = run["platforms"]
-        if not isinstance(platforms, list) or len(platforms) != 1 or platforms[0] not in {"instagram", "youtube"}:
+        platform = run["platform"]
+        if platform not in {"instagram", "youtube"}:
             raise RuntimeError("The Airflow run must belong to exactly one platform.")
-        platform = platforms[0]
         if replay and platform != "youtube":
             raise RuntimeError("A YouTube replay must belong to the YouTube platform.")
         next_slot = get_next_scheduled_slot(account, now, platform=platform)
@@ -340,7 +339,7 @@ class QueuePublisherRunner:
 
         item = ready_items[0]
         publish_config = config_for_run(self._base_config, item.run_dir)
-        platforms = run_store.current_run()["platforms"]
+        platforms = [run_store.current_run()["platform"]]
         if direct_youtube:
             if platforms != [YOUTUBE]:
                 raise ValueError("A direct YouTube publish requires a YouTube-only slot.")

@@ -71,7 +71,7 @@ See [pipeline stages](PIPELINE.md).
 
 ## clipper_eod_report
 
-One task, `send_eod_report`: per-creator scheduled and posted counts, search and AI cost, and the month's Instagram posts above 1,000 views (posts from the last 72 hours are checked daily and tracked through month end). Running it again sends the report again.
+One task, `send_eod_report`: per-creator scheduled and posted counts, search and AI cost, and the month's Instagram posts above `app_settings.post_view_threshold` views (posts from the last 72 hours are checked daily; counts are kept in `clip.post_view_count` and rechecked through month end). Running it again sends the report again.
 
 ## clipper_cleanup
 
@@ -137,6 +137,6 @@ The address changes when the tunnel restarts. The admin password is in SSM (`air
 
 ## Debugging a run
 
-1. Find it in `clipper.clip_runs`: [`stage`](PIPELINE.md#runs), `error`, `queue_run_dir`.
+1. Find it in `clipper.run`: [`stage`](PIPELINE.md#runs), `error`, `queue_run_dir`. Its rejected clips are its `stage = 'rejected'` rows in `clipper.clip`.
 2. Read the task log in the Airflow UI, or the worker unit's journal: `sudo journalctl -u 'clipper-airflow-stage-<account>-*'`.
 3. For `publish_uncertain`, check the platform and [reconcile](PIPELINE.md#uncertain-publishes) before anything else.

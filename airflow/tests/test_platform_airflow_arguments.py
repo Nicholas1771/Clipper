@@ -88,10 +88,10 @@ class PlatformAirflowArgumentTests(unittest.TestCase):
         with patch.object(platform_workflows, "_run", side_effect=platform_workflows.WorkerCommandFailed("failed")), \
              patch.object(clipper_state, "connect_state_db", return_value=connection), \
              patch.object(clipper_state, "_platform_worker_units_inactive", return_value=True):
-            cursor.fetchone.return_value = ("sample", ["instagram"], "instagram-000", "queued", None)
+            cursor.fetchone.return_value = ("sample", "instagram", "instagram-000", "queued", None)
             with self.assertRaises(platform_workflows.WorkerCommandFailed):
                 task.execute(context)
-            cursor.fetchone.return_value = ("sample", ["instagram"], "instagram-000", "failed", "a" * 64)
+            cursor.fetchone.return_value = ("sample", "instagram", "instagram-000", "failed", "a" * 64)
             with self.assertRaises(AirflowFailException):
                 task.execute(context)
 

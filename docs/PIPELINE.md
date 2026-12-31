@@ -19,7 +19,7 @@ Each stage runs as its own process: `clipper_staged_pipeline.py <account> <platf
 
 ## Runs
 
-A run is one row in `clipper.clip_runs`, from the planned slot to the post. It is the only run state: no other table or file records where a run is.
+A run is one row in `clipper.clip`, from the planned slot to the post. It is the only run state: no other table or file records where a run is. When sourcing turns a clip down, it adds a second row with the same `run_id`, `stage = 'rejected'`, the clip's stats and a `rejection_reason`. The view `clipper.run` is `clipper.clip` without those rows; run queries read and update it.
 
 - Run ID: `<account>-<YYYYMMDD>-<platform>-NNN`, or `<account>-<YYYYMMDD>-platform-adhoc-<hex>` for a manual run. Imported older posts start with `history-`.
 - `kind`: `clip`, or `youtube_replay` (ranked YouTube).
@@ -33,14 +33,15 @@ A run is one row in `clipper.clip_runs`, from the planned slot to the post. It i
 | `publishing` | Upload started |
 | `published`, `skipped`, `failed` | Finished |
 | `publish_uncertain` | The upload may or may not have posted; see [uncertain publishes](#uncertain-publishes) |
+| `rejected` | Not a run: a source clip the run turned down |
 
-The values and the queries shared by the apps are in `common/run_store.py`. Only the pipeline moves a run on: the apps read `stage` to find their work, and `common/seen_store.py` sets `publishing` and `published` around the upload.
+The values and the queries shared by the apps are in `common/run_store.py`. Only the pipeline moves a run on: the apps read `stage` to find their work, and `begin_publish` and `confirm_publish` in `run_store` set `publishing` and `published` around the upload.
 
 The `source` stage claims a `queued` run by writing `execution_owner`, a hash of the Airflow DAG and run IDs. Every later stage must present the same owner. A claim fails if the account is stopped, has no name for the platform, or already has a claimed run.
 
 On an error, the run becomes `publish_uncertain` if it was `publishing`, and `failed` otherwise. A run that is already `published` stays so and keeps the message in `error`.
 
-Sourcing sets `queue_run_dir` (the run folder), publishing sets `clip_id`, `published_at`, `media_id` and `post_url`, and search and AI usage are recorded under `run_id`.
+Sourcing sets `source_clip_id` with the clip's stats (`source_account_name`, `source_url`, `source_clip_view_count`, likes, shares, comments, saves, `source_clip_age_hours` at pick time, `viral_score`) and `queue_run_dir` (the run folder). Publishing sets `published_at`, `post_id` (the Instagram media ID or YouTube video ID) and `post_url`. The end-of-day report fills `post_view_count` once a post passes `app_settings.post_view_threshold`. Search and AI usage are recorded under `run_id`.
 
 ## Run folder
 
@@ -63,7 +64,7 @@ A folder is matched to its run by name, so archiving it does not break the link.
 
 ### Plans
 
-Each account gets one plan per platform per local day (`clipper.platform_daily_plans`), with one `clip_runs` row per slot. The first scheduler tick of the day builds it. An existing plan is never rebuilt; use the regeneration DAG to move pending slots.
+Each account gets one plan per platform per local day (`clipper.platform_daily_plans`), with one run per slot. The first scheduler tick of the day builds it. An existing plan is never rebuilt; use the regeneration DAG to move pending slots.
 
 - The posting window is `instagram_start_hour`–`instagram_end_hour` or `youtube_start_hour`–`youtube_end_hour`, in `account.timezone`.
 - The number of slots is the sum of the creators' posts per day. A plan built mid-day is scaled to the part of the window left.
@@ -85,13 +86,13 @@ One worker processes every account in turn, so slots can start late.
 ## Sourcing
 
 1. Take the creator assigned to the slot.
-2. Exclude clips already published (`seen_history`) or attempted by this creator (`attempted_candidates`). An account with a `publish_uncertain` run cannot source until it is [reconciled](#uncertain-publishes).
+2. Exclude every `source_clip_id` the account already has in `clipper.clip`, posted or rejected. An account with a `publish_uncertain` run cannot source until it is [reconciled](#uncertain-publishes).
 3. Use the creator's cached candidates (`candidate_caches`). The cache is keyed to the hashtag list and branding requirement, so changing either forces a new search.
 4. If nothing cached is eligible, search Litescrape.
 5. Try candidates best first until one downloads and passes the checks.
-6. Mark it attempted and write `source/`.
+6. Put it on the run and write `source/`.
 
-A clip is *seen* only after it is published.
+A clip that fails to download or has no video gets a `rejected` row. A clip is never picked twice.
 
 ### Filters and ranking
 
@@ -120,7 +121,7 @@ The only TikTok search provider ([hashtag search API](https://litescrape.com/doc
 - Allowed only if the creator has `download_video_files` and the author is in `authorized_download_profiles`. `app_settings.allow_download_bypass` skips this check.
 - yt-dlp is tried first, then TikWM. H.264 and HEVC MP4 files are kept; other formats are converted to H.264 (300 s limit).
 - The file must be non-empty and contain a video stream.
-- With `require_source_kick_branding`, Gemini checks frames at 0.5, 1.5 and 3 seconds. The clip passes only if a frame shows the wordmark, black bar and URL text together with confidence ≥ 0.85. A clip without branding is marked attempted and the next is tried. A detector error does not mark it; a second error ends the attempt.
+- With `require_source_kick_branding`, Gemini checks frames at 0.5, 1.5 and 3 seconds. The clip passes only if a frame shows the wordmark, black bar and URL text together with confidence ≥ 0.85. A clip without branding is rejected and the next is tried. A detector error does not reject it; a second error ends the attempt.
 
 ### Outcomes
 
@@ -172,6 +173,7 @@ The publisher takes the run's folder while the run is at `publisher` and its vid
 2. Upload the video (and `instagram_cover_image`, a JPEG up to 8 MiB) to R2 if configured, else S3 (`s3_*` settings plus the account's `s3_key_prefix`), else serve it from `media_base_url`.
 3. Create a `REELS` container and poll it up to 60 times, 5 seconds apart.
 4. Publish, retrying "not ready" up to 6 times with `10 × attempt` seconds.
+5. Read the post's `permalink` into `post_url`. A failed lookup is logged and does not fail the post.
 
 ### YouTube
 
@@ -183,10 +185,10 @@ The title is the AI YouTube description (or the first paragraph of the caption) 
 
 ### Uncertain publishes
 
-Before an upload, the run becomes `publishing` with its `clip_id`. After confirmation it becomes `published` and the clip is added to `seen_history`. If the outcome is unknown, the run is `publish_uncertain`: it is never retried, and the account cannot source until you check the platform and reconcile. Pause the account, confirm the worker stopped, then on the host as `ubuntu`:
+Before an upload, the run becomes `publishing`. After confirmation it becomes `published`. If the outcome is unknown, the run is `publish_uncertain`: it is never retried, and the account cannot source until you check the platform and reconcile. Pause the account, confirm the worker stopped, then on the host as `ubuntu`:
 
 ```bash
-/home/ubuntu/venv/bin/python airflow/reconcile_publish.py --account ACCOUNT --run-id RUN_ID --clip-id CLIP_ID \
+/home/ubuntu/venv/bin/python airflow/reconcile_publish.py --account ACCOUNT --run-id RUN_ID --source-clip-id CLIP_ID \
   --outcome published --verified-worker-stopped
 ```
 
@@ -202,7 +204,7 @@ With `source_youtube_from_instagram_ranked` and both account names, YouTube repo
 - **Creators:** each gets up to `ceil(youtube_posts_per_day)` clips. The chosen clips are shuffled into slots.
 - **Screening:** a clip that fails the policy screen is replaced by the next ranked one, both when ranking and just before upload.
 
-Everything is on the slot's `clip_runs` row (`kind = 'youtube_replay'`). Ranking writes `clip_id`, `queue_run_dir` and creator onto each open slot; a slot left without a clip is `skipped`. If views or screening are unavailable, the slots stay open and ranking is retried.
+Everything is on the slot's run row (`kind = 'youtube_replay'`). Ranking writes `source_clip_id` and its stats, `queue_run_dir` and creator onto each open slot; a slot left without a clip is `skipped`. If views or screening are unavailable, the slots stay open and ranking is retried.
 
 ## Platform credentials
 

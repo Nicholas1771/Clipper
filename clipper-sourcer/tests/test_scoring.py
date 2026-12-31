@@ -82,7 +82,7 @@ def install_postgres_state(test_case: unittest.TestCase) -> None:
     from common import run_store
 
     test_case.run_row = {
-        "run_id": "sample-instagram-000", "account_id": "sample", "stage": "source", "platforms": ["instagram"],
+        "run_id": "sample-instagram-000", "account_id": "sample", "stage": "source", "platform": "instagram",
         "creator_id": "", "creator_name": "", "slot_at": datetime.now(timezone.utc),
     }
     test_case.enterContext(job("sample", run_id="sample-instagram-000"))
@@ -139,24 +139,29 @@ class ServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         install_postgres_state(self)
         self.cache_payload = None
-        self.attempted = set()
+        self.used = set()
+        self.claimed = []
 
-        def reserve(_account, _creator, clip_id):
-            if clip_id in self.attempted:
+        def claim(_run_id, source):
+            if source["source_clip_id"] in self.used:
                 return False
-            self.attempted.add(clip_id)
+            self.used.add(source["source_clip_id"])
+            self.claimed.append(source)
             return True
+
+        def reject(_run_id, source, _reason):
+            self.used.add(source["source_clip_id"])
 
         def save(_account, _creator, payload):
             self.cache_payload = payload
 
         patches = (
             patch.object(ClipSourcerService, "_candidate_identity", return_value=("sample", "creator")),
-            patch("clipsourcer.service.candidate_store.load_attempted_ids", side_effect=lambda *_: set(self.attempted)),
-            patch("clipsourcer.service.candidate_store.reserve_candidate", side_effect=reserve),
+            patch("clipsourcer.service.run_store.claim_clip", side_effect=claim),
+            patch("clipsourcer.service.run_store.reject_clip", side_effect=reject),
             patch("clipsourcer.service.candidate_store.load_candidate_cache", side_effect=lambda *_: self.cache_payload),
             patch("clipsourcer.service.candidate_store.save_candidate_cache", side_effect=save),
-            patch("clipsourcer.service.load_seen_ids", return_value=set()),
+            patch("clipsourcer.service.load_seen_ids", side_effect=lambda: set(self.used)),
             patch("clipsourcer.service.send_scheduled_failure_alert"),
             patch("clipsourcer.service.send_email_alert"),
         )
@@ -184,7 +189,7 @@ class ServiceTests(unittest.TestCase):
                 outcome = service.run_once()
             self.assertEqual("source_skipped", outcome.status)
             self.assertEqual([], self.cache_payload["items"])
-            self.assertEqual({"failed"}, service._load_attempted_candidates())
+            self.assertEqual({"failed"}, self.used)
 
             restarted = ClipSourcerService(config, fetch_items=lambda _config: [item])
             self.schedule_slot()
@@ -210,7 +215,7 @@ class ServiceTests(unittest.TestCase):
             self.mocks["send_scheduled_failure_alert"].assert_called_once()
             self.mocks["send_email_alert"].assert_not_called()
             self.assertEqual([], self.cache_payload["items"])
-            self.assertEqual({"queue-failed"}, service._load_attempted_candidates())
+            self.assertEqual({"queue-failed"}, self.used)
 
     def test_candidate_reserved_by_another_worker_is_not_downloaded(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -222,7 +227,7 @@ class ServiceTests(unittest.TestCase):
             }
             service = ClipSourcerService(config, fetch_items=lambda _: [item])
             self.schedule_slot()
-            with patch("clipsourcer.service.candidate_store.reserve_candidate", return_value=False), \
+            with patch("clipsourcer.service.run_store.claim_clip", return_value=False), \
                  patch("clipsourcer.service.download_video_file") as download:
                 outcome = service.run_once()
             self.assertEqual("source_skipped", outcome.status)
@@ -411,7 +416,12 @@ class ServiceTests(unittest.TestCase):
             self.assertTrue(outcome.result.manifest_path.exists())
             self.assertIn("winner", outcome.result.manifest_path.read_text(encoding="utf-8"))
             self.assertIsNone(outcome.result.downloaded_video_path)
-            self.assertEqual({"winner"}, service._load_attempted_candidates())
+            self.assertEqual({"winner"}, self.used)
+            source = self.claimed[0]
+            manifest = json.loads(outcome.result.manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["viral_score"], source["viral_score"])
+            self.assertEqual(manifest["engagement"]["plays"], source["source_clip_view_count"])
+            self.assertGreaterEqual(source["source_clip_age_hours"], 0)
 
             restarted_service = ClipSourcerService(config, fetch_items=fetch_items)
             self.schedule_slot()

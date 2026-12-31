@@ -101,7 +101,7 @@ def youtube_preparation_due(account: str, **context: Any) -> list[dict[str, obje
             if platform_is_stopped(cursor, account, "youtube"):
                 return []
             cursor.execute(
-                "SELECT slot_key, stage FROM clipper.clip_runs "
+                "SELECT slot_key, stage FROM clipper.run "
                 "WHERE account_id=%s AND stage = ANY(%s) "
                 "ORDER BY slot_at, run_id LIMIT 1",
                 (account, list(ACTIVE_STAGES)),
@@ -111,7 +111,7 @@ def youtube_preparation_due(account: str, **context: Any) -> list[dict[str, obje
                 return []
             if active is None:
                 cursor.execute(
-                    "SELECT 1 FROM clipper.clip_runs WHERE account_id=%s AND slot_key LIKE 'youtube-%%' "
+                    "SELECT 1 FROM clipper.run WHERE account_id=%s AND slot_key LIKE 'youtube-%%' "
                     "AND stage='pending' AND slot_at <= now() LIMIT 1",
                     (account,),
                 )
@@ -154,7 +154,7 @@ def resolve_run(account: str, platform: str, **context: Any) -> str:
     if (
         run is None
         or run["account_id"] != account
-        or run["platforms"] != [platform]
+        or run["platform"] != platform
         or not is_platform_run(run["slot_key"])
     ):
         raise ValueError("Clip run does not belong to this account and platform.")

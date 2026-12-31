@@ -11,6 +11,8 @@ from clippublisher.config import AppConfig
 from clippublisher.models import QueueItem
 from state_fakes import make_runtime
 
+PERMALINK = instagram_client._permalink
+
 
 class InstagramStyleTests(unittest.TestCase):
     def setUp(self):
@@ -36,6 +38,19 @@ class InstagramStyleTests(unittest.TestCase):
         self.caption = self.root / "caption.txt"
         self.cover = self.root / "cover.jpg"
         Image.new("RGB", (90, 160), "red").save(self.cover)
+        self.enterContext(mock.patch.object(
+            instagram_client, "_permalink", return_value="https://www.instagram.com/reel/abc/",
+        ))
+    def test_permalink_lookup_reads_the_post_and_never_fails_it(self):
+        response = mock.Mock(status_code=200, json=lambda: {"permalink": "https://www.instagram.com/reel/abc/"})
+        with mock.patch.object(instagram_client.requests, "get", return_value=response) as get:
+            self.assertEqual("https://www.instagram.com/reel/abc/", PERMALINK("m1", "token"))
+        self.assertEqual("permalink", get.call_args.kwargs["params"]["fields"])
+        error = instagram_client.requests.ConnectionError("https://graph.facebook.com/m1?access_token=secret")
+        with mock.patch.object(instagram_client.requests, "get", side_effect=error), \
+             self.assertLogs(instagram_client.logger, "WARNING") as logs:
+            self.assertEqual("", PERMALINK("m1", "secret"))
+        self.assertNotIn("secret", "".join(logs.output))
 
     def test_fixed_caption_is_verbatim_without_prefix_or_hashtags(self):
         text = "\u65e5\u672c\u8a9e\n\nOnly this text.\n"
@@ -211,7 +226,7 @@ class InstagramStyleTests(unittest.TestCase):
             result = instagram_client.publish_to_instagram(
                 replace(self.config, instagram_cover_image=None), self.item, access_token="token",
             )
-        self.assertEqual({"id": "post"}, result)
+        self.assertEqual({"id": "post", "url": "https://www.instagram.com/reel/abc/"}, result)
 
     def test_publish_timeout_is_not_confirmed(self):
         started, confirmed = mock.Mock(), mock.Mock()
@@ -259,7 +274,7 @@ class InstagramStyleTests(unittest.TestCase):
                      mock.Mock(status_code=200, json=lambda: {"id": "published"}),
                  ]) as post:
                 result = instagram_client.publish_to_instagram(config, self.item, access_token="token")
-                self.assertEqual({"id": "published"}, result)
+                self.assertEqual({"id": "published", "url": "https://www.instagram.com/reel/abc/"}, result)
                 payload = post.call_args_list[0].kwargs["data"]
                 if cover:
                     self.assertEqual("https://media.example/cover.jpg", payload["cover_url"])

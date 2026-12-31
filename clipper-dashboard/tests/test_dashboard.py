@@ -43,11 +43,11 @@ class DashboardTests(unittest.TestCase):
 
     def test_table_view_rejects_unlisted_tables_and_columns(self):
         cursor = MagicMock()
-        with patch.object(data, "readable_tables", return_value=["clip_runs"]):
+        with patch.object(data, "readable_tables", return_value=["clip"]):
             with self.assertRaises(LookupError):
                 data.table(cursor, "credential_state", "", "", 0, "")
             with patch.object(data, "rows", return_value=[{"name": "run_id"}]), self.assertRaises(LookupError):
-                data.table(cursor, "clip_runs", "run_id; DROP TABLE x", "asc", 0, "")
+                data.table(cursor, "clip", "run_id; DROP TABLE x", "asc", 0, "")
         cursor.execute.assert_not_called()
 
     def test_server_is_read_only_and_redacts_responses(self):

@@ -69,10 +69,10 @@ class EodReportTests(unittest.TestCase):
         ]
         self.usage.return_value = (search, GeminiUsage(({"creator": "Creator A", "cost_usd": None, "fx_rate": "1.4"},)))
         self.runs.return_value = [
-            ("sample", "Creator A", "instagram-000", "published", ["instagram"]),
-            ("sample", "Creator A", "youtube-000", "publish_uncertain", ["youtube"]),
-            ("sample", "Creator A", "instagram-001", "pending", ["instagram"]),
-            ("sample", "Creator A", "youtube_replay-000", "publish_uncertain", []),
+            ("sample", "Creator A", "instagram-000", "published", "instagram"),
+            ("sample", "Creator A", "youtube-000", "publish_uncertain", "youtube"),
+            ("sample", "Creator A", "instagram-001", "pending", "instagram"),
+            ("sample", "Creator A", "youtube_replay-000", "publish_uncertain", "youtube"),
         ]
         body = report.build_report(END)
         self.assertEqual("sample", self.usage.call_args.args[0])
@@ -100,11 +100,6 @@ class EodReportTests(unittest.TestCase):
                 self.assertIn(field, block)
         self.assertNotIn("Pending or in progress:", body)
         self.assertNotIn("Publish uncertain:", body)
-
-    def test_non_replay_slot_without_platform_is_rejected(self):
-        self.runs.return_value = [("sample", "Creator A", "instagram-000", "pending", [])]
-        with self.assertRaisesRegex(RuntimeError, "invalid platforms"):
-            report.build_report(END)
 
     def test_shared_queue_is_rejected(self):
         self.selected.return_value = ["a", "b"]

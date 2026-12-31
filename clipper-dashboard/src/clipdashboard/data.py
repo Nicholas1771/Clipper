@@ -15,8 +15,7 @@ PERIODS = ("today", "wtd", "mtd", "ytd")
 PAGE_SIZE = 100
 # Stored as text but must sort as numbers.
 NUMERIC_TEXT = {"cost_usd", "fx_rate", "cad_per_1000"}
-DEFAULT_SORT = ("updated_at", "occurred_at", "attempted_at", "first_seen_at", "slot_at", "checked_at",
-                "created_at", "create_datetime_utc", "reconciled_at", "local_date")
+DEFAULT_SORT = ("updated_at", "occurred_at", "slot_at", "created_at", "create_datetime_utc", "local_date")
 STAGE_GROUPS = {
     "published": "published",
     "failed": "failed", "publish_uncertain": "failed",
@@ -52,10 +51,10 @@ def hosting_days(today: date, period_start: date, cost_start: date) -> int:
 def runs(cursor: Any) -> list[dict[str, Any]]:
     # Slots that are still ahead are listed under "Upcoming" on the overview.
     result = rows(cursor,
-                  "SELECT account_id AS account, creator_name AS creator, "
-                  "COALESCE(platforms->>0, 'youtube') AS platform, stage, slot_at AS time, "
-                  "COALESCE(post_url, CASE WHEN stage = 'published' THEN clip_id ELSE error END, '') AS detail "
-                  "FROM clipper.clip_runs WHERE stage <> 'pending' OR slot_at <= now() ORDER BY slot_at DESC")
+                  "SELECT account_id AS account, creator_name AS creator, platform, stage, slot_at AS time, "
+                  "COALESCE(post_url, CASE WHEN stage = 'published' THEN source_clip_id ELSE error END, '') AS detail "
+                  "FROM clipper.clip WHERE stage <> 'rejected' AND (stage <> 'pending' OR slot_at <= now()) "
+                  "ORDER BY slot_at DESC")
     only = {
         row["account_id"]: row["name"]
         for row in rows(cursor,
@@ -130,24 +129,27 @@ def overview(cursor: Any, now: datetime) -> dict[str, Any]:
                        "jsonb_array_length(payload->'items') AS clips, updated_at FROM clipper.candidate_caches "
                        "ORDER BY 1, 2"),
         "upcoming": rows(cursor,
-                         "SELECT account_id AS account, creator_name AS creator, platforms->>0 AS platform, "
-                         "slot_at AS time, stage FROM clipper.clip_runs "
+                         "SELECT account_id AS account, creator_name AS creator, platform, "
+                         "slot_at AS time, stage FROM clipper.clip "
                          "WHERE stage IN ('pending', 'queued', 'source', 'ai', 'editor', 'publisher', 'publishing') "
                          "AND slot_at >= %s ORDER BY slot_at LIMIT 12", (now - timedelta(hours=2),)),
         "problems": rows(cursor,
-                         "SELECT account_id AS account, "
-                         "COALESCE(platforms->>0, split_part(split_part(slot_key, '-', 1), '_', 1)) AS platform, "
-                         "slot_at AS time, stage, "
-                         "error FROM clipper.clip_runs WHERE stage IN ('failed', 'publish_uncertain') "
+                         "SELECT account_id AS account, platform, slot_at AS time, stage, "
+                         "error FROM clipper.clip WHERE stage IN ('failed', 'publish_uncertain') "
                          "AND slot_at >= %s ORDER BY slot_at DESC LIMIT 10", (now - timedelta(days=7),)),
     }
 
 
 def clips(cursor: Any) -> list[dict[str, Any]]:
+    """The latest month's posts whose views passed app_settings.post_view_threshold."""
+    month = "date_trunc('month', published_at AT TIME ZONE 'America/New_York')"
     return rows(cursor,
-                "SELECT account_id AS account, creator_name AS creator, platform, clip_id, views, published_at, "
-                "checked_at, report_month FROM clipper.eod_top_posts "
-                "WHERE report_month = (SELECT max(report_month) FROM clipper.eod_top_posts) ORDER BY views DESC")
+                "SELECT account_id AS account, creator_name AS creator, platform, source_clip_id AS clip_id, "
+                "post_view_count AS views, published_at, post_views_checked_at AS checked_at, "
+                f"{month}::date AS report_month, post_url FROM clipper.clip "
+                f"WHERE post_view_count IS NOT NULL AND {month} = "
+                f"(SELECT max({month}) FROM clipper.clip WHERE post_view_count IS NOT NULL) "
+                "ORDER BY post_view_count DESC")
 
 
 def readable_tables(cursor: Any) -> list[str]:

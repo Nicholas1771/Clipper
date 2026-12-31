@@ -7,11 +7,11 @@ import re
 
 from clipsourcer.models import ClipCandidate
 from common.job import current_account
-from common.seen_store import load_seen_ids as load_account_seen_ids
+from common.run_store import used_clip_ids
 
 
 def load_seen_ids() -> set[str]:
-    return load_account_seen_ids(current_account())
+    return used_clip_ids(current_account())
 
 
 def slugify(value: str) -> str:

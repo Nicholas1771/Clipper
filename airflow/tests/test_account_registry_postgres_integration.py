@@ -113,7 +113,7 @@ class AccountRegistryIntegrationTests(unittest.TestCase):
         self.assertEqual(active, run["account_id"])
         self.assertEqual("samplecreator", run["creator_id"])
         self.assertEqual("Sample Creator", run["creator_name"])
-        self.assertEqual(["instagram"], run["platforms"])
+        self.assertEqual("instagram", run["platform"])
         self.assertEqual("queued", run["stage"])
 
     def test_stop_start_and_activation_use_the_account_row(self):

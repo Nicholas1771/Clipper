@@ -46,7 +46,7 @@ def build_report(end: datetime) -> str:
     try:
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT account_id, creator_name, slot_key, stage, platforms FROM clipper.clip_runs "
+                "SELECT account_id, creator_name, slot_key, stage, platform FROM clipper.run "
                 "WHERE account_id = ANY(%s) AND slot_at >= %s AND slot_at < %s "
                 "AND (slot_key LIKE 'instagram-%%' OR slot_key LIKE 'youtube-%%' "
                 "OR slot_key LIKE 'clip-%%' OR slot_key LIKE 'youtube_replay-%%')",
@@ -65,20 +65,13 @@ def build_report(end: datetime) -> str:
             key = (account, creator.display_name.casefold())
             labels[key] = creator.display_name
             groups[key]
-    for account, creator, slot_key, stage, platforms in runs:
+    for account, creator, slot_key, stage, platform in runs:
         name = creator.strip() or "Unassigned"
         key = (account, name.casefold())
         labels.setdefault(key, name)
         group = groups[key]
-        if slot_key.startswith("youtube_replay-") and platforms == []:
-            platforms = ["youtube"]
-        if not isinstance(platforms, list) or not platforms or any(
-            platform not in {"instagram", "youtube"} for platform in platforms
-        ):
-            raise RuntimeError(f"Scheduled run {account}/{slot_key} has invalid platforms.")
-        for platform in set(platforms):
-            group["scheduled"][platform] += 1
-            group["stages"][stage] += 1
+        group["scheduled"][platform] += 1
+        group["stages"][stage] += 1
 
     for account in accounts:
         search, ai = usage_between(account, start, cutoff)

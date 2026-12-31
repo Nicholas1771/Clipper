@@ -37,7 +37,7 @@ class AirflowRetryPostgresIntegrationTests(unittest.TestCase):
         now = datetime.now(timezone.utc)
         run_id = clipper_state.create_ad_hoc_clip_run(
             account_id=account, local_date=now.date(), slot_at=now,
-            creator_id="creator", creator_name="Creator", platforms=["instagram"],
+            creator_id="creator", creator_name="Creator", platform="instagram",
         )
         task = platform_workflows.make_pipeline(account, "instagram").get_task("source")
         task.op_args = [account, "instagram", "source", run_id]

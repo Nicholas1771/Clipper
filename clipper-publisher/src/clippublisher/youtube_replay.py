@@ -157,7 +157,7 @@ class YouTubeReplay:
         for run_dir, run in self._published_runs():
             if self.config.creators and run["creator_id"] not in creators:
                 continue
-            media_id = str(run["media_id"] or "") if INSTAGRAM in run["platforms"] else ""
+            media_id = str(run["post_id"] or "") if run["platform"] == INSTAGRAM else ""
             published_at = run["published_at"]
             if not media_id or published_at is None:
                 continue
@@ -166,7 +166,7 @@ class YouTubeReplay:
                 continue
             found += 1
             item = build_queue_item(run_dir, use_ai_summary=True)
-            clip_id = str(run["clip_id"] or (item.clip_id if item else run_dir.name))
+            clip_id = str(run["source_clip_id"] or (item.clip_id if item else run_dir.name))
             if clip_id in skip_ids:
                 logger.info("YouTube replay: %s (%s) is already on YouTube or taken; excluded.", clip_id, run_dir.name)
             elif item is None:
@@ -197,7 +197,7 @@ class YouTubeReplay:
         yesterday = local_now.date() - timedelta(days=1)
         used = run_store.used_youtube_runs(self.account)
         source_dates = self._source_dates(used, yesterday)
-        candidates = self._collect(source_dates, skip_ids | {run["clip_id"] for run in used})
+        candidates = self._collect(source_dates, skip_ids | {run["source_clip_id"] for run in used})
         if creator_id:
             candidates = [(candidate, item) for candidate, item in candidates if candidate.creator_id == creator_id]
         ranked: list[dict[str, Any]] = []
@@ -329,7 +329,7 @@ class YouTubeReplay:
         local_now = now.astimezone(self.tz)
         today = local_now.date()
         runs = run_store.replay_runs(self.account, today)
-        open_runs = [run for run in runs if run["stage"] in {"pending", "queued"} and not run["clip_id"]]
+        open_runs = [run for run in runs if run["stage"] in {"pending", "queued"} and not run["source_clip_id"]]
         if not open_runs:
             logger.info("YouTube replay slots for %s need no clips.", today)
             return True
@@ -338,7 +338,7 @@ class YouTubeReplay:
             raise ValueError("YouTube replay slots require a positive, finite daily quota.")
         picks = self._rank(
             local_now, min(len(open_runs), math.ceil(quota)),
-            skip_ids={run["clip_id"] for run in runs if run["clip_id"]}, notify_rejections=True,
+            skip_ids={run["source_clip_id"] for run in runs if run["source_clip_id"]}, notify_rejections=True,
         )
         if picks is None:
             return False
@@ -365,7 +365,7 @@ class YouTubeReplay:
             return False
         local_now = now.astimezone(self.tz)
         if local_now.hour >= self.config.youtube_end_hour:
-            logger.warning("YouTube replay not uploading %s: posting window ended.", run["clip_id"])
+            logger.warning("YouTube replay not uploading %s: posting window ended.", run["source_clip_id"])
             return False
         if local_now.hour < self.config.youtube_start_hour or run["slot_at"] > now:
             return False
@@ -376,8 +376,8 @@ class YouTubeReplay:
         if attempts >= self.config.youtube_posts_per_day:
             logger.info("YouTube replay daily attempt quota reached; no further uploads.")
             return False
-        if any(other["clip_id"] == run["clip_id"] for other in run_store.used_youtube_runs(self.account)):
-            logger.error("YouTube replay: %s is already on YouTube; not uploading again.", run["clip_id"])
+        if any(other["source_clip_id"] == run["source_clip_id"] for other in run_store.used_youtube_runs(self.account)):
+            logger.error("YouTube replay: %s is already on YouTube; not uploading again.", run["source_clip_id"])
             return False
 
         rejected: set[str] = set()
@@ -388,7 +388,7 @@ class YouTubeReplay:
             item = build_queue_item(run_dir, use_ai_summary=True) if run_dir.is_dir() else None
             valid_media = (
                 item is not None
-                and item.clip_id == run["clip_id"]
+                and item.clip_id == run["source_clip_id"]
                 and any(
                     run_dir.resolve().is_relative_to((self.config.queue_dir / folder).resolve())
                     for folder in SCAN_DIRS
@@ -401,11 +401,11 @@ class YouTubeReplay:
             except (YouTubePolicyError, YouTubeScreeningError) as error:
                 policy = isinstance(error, YouTubePolicyError)
                 log = logger.warning if policy else logger.error
-                log("YouTube replay excluded %s before upload: %s", run["clip_id"], error)
-                rejected.add(run["clip_id"])
+                log("YouTube replay excluded %s before upload: %s", run["source_clip_id"], error)
+                rejected.add(run["source_clip_id"])
                 assigned = {
-                    other["clip_id"] for other in run_store.replay_runs(self.account, local_now.date())
-                    if other["clip_id"]
+                    other["source_clip_id"] for other in run_store.replay_runs(self.account, local_now.date())
+                    if other["source_clip_id"]
                 }
                 picks = self._rank(
                     local_now, 1, skip_ids=rejected | assigned, creator_id=run["creator_id"],
@@ -421,10 +421,8 @@ class YouTubeReplay:
                         run_store.release_clip(run["run_id"])
                     return False
                 pick = picks[0]
-                run_store.update_run(
-                    run["run_id"], clip_id=pick["clip_id"], queue_run_dir=pick["queue_run_dir"],
-                )
-                run = {**run, "clip_id": pick["clip_id"], "queue_run_dir": pick["queue_run_dir"]}
+                run_store.set_replay_clip(run["run_id"], pick)
+                run = {**run, "source_clip_id": pick["clip_id"], "queue_run_dir": pick["queue_run_dir"]}
                 if policy:
                     self._alert_policy_rejection(
                         item, error,
@@ -433,7 +431,7 @@ class YouTubeReplay:
                 continue
             break
 
-        clip_id = run["clip_id"]
+        clip_id = run["source_clip_id"]
         slot = run["slot_at"].astimezone(self.tz).isoformat()
         try:
             if item is None:

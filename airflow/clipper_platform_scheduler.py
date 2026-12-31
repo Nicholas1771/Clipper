@@ -52,7 +52,7 @@ def existing_plan(account_id: str, platform: str, local_day: object) -> dict | N
 
 def expire_platform_slots(cursor: Any, account_id: str, platform: str, now: datetime) -> None:
     cursor.execute(
-        "UPDATE clipper.clip_runs SET stage='skipped', "
+        "UPDATE clipper.run SET stage='skipped', "
         "error='Slot expired before Airflow could start it.', updated_at=now() "
         "WHERE account_id=%s AND slot_key LIKE %s AND stage IN ('pending','queued') "
         "AND execution_owner IS NULL AND slot_at < %s",
@@ -78,7 +78,7 @@ def release_stale_runs(account_id: str, now: datetime) -> None:
         with connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT run_id, execution_owner FROM clipper.clip_runs "
+                    "SELECT run_id, execution_owner FROM clipper.run "
                     "WHERE account_id=%s AND updated_at < %s AND ("
                     "(stage = ANY(%s) AND execution_owner IS NOT NULL) "
                     "OR (stage='queued' AND execution_owner IS NULL AND slot_key LIKE 'platform-adhoc-%%'))",
@@ -110,7 +110,7 @@ def dispatch_one(account_id: str, platform: str, now: datetime) -> list[dict[str
                     return []
                 expire_platform_slots(cursor, account_id, platform, now)
                 cursor.execute(
-                    "SELECT run_id, slot_key, stage FROM clipper.clip_runs "
+                    "SELECT run_id, slot_key, stage FROM clipper.run "
                     "WHERE account_id=%s AND stage = ANY(%s) "
                     "ORDER BY slot_at, run_id LIMIT 1",
                     (account_id, list(ACTIVE_STAGES)),
@@ -122,7 +122,7 @@ def dispatch_one(account_id: str, platform: str, now: datetime) -> list[dict[str
                         return [{"run_id": run_id}]
                     return []
                 cursor.execute(
-                    "SELECT run_id FROM clipper.clip_runs WHERE account_id=%s AND slot_key LIKE %s "
+                    "SELECT run_id FROM clipper.run WHERE account_id=%s AND slot_key LIKE %s "
                     "AND stage='pending' AND slot_at <= %s AND slot_at >= %s "
                     "ORDER BY slot_at, run_id LIMIT 1 FOR UPDATE",
                     (account_id, prefix, now, now - SLOT_GRACE),
@@ -131,7 +131,7 @@ def dispatch_one(account_id: str, platform: str, now: datetime) -> list[dict[str
                 if row is None:
                     return []
                 cursor.execute(
-                    "UPDATE clipper.clip_runs SET stage='queued', updated_at=now() "
+                    "UPDATE clipper.run SET stage='queued', updated_at=now() "
                     "WHERE run_id=%s AND stage='pending'",
                     (row[0],),
                 )

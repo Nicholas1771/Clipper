@@ -22,7 +22,7 @@ from common.runtime import Runtime
 
 def _source_clip(run: dict, runtime: Runtime) -> Path | None:
     run_id = run["run_id"]
-    if run["platforms"] == ["instagram"]:
+    if run["platform"] == "instagram":
         from clippublisher.config import AppConfig as PublisherConfig
         from clippublisher.media_storage import validate_instagram_media
 
@@ -74,7 +74,7 @@ def _editor_config(run: dict, runtime: Runtime):
 
     config = EditorConfig.from_runtime(runtime)
     youtube_name = runtime.account["youtube_account_name"]
-    if run["platforms"] == ["youtube"] and youtube_name:
+    if run["platform"] == "youtube" and youtube_name:
         config = replace(config, watermark_text=youtube_name)
     return config
 
@@ -83,7 +83,7 @@ def _publish_clip(run: dict, runtime: Runtime, run_dir: Path, owner: str) -> Non
     run_id = run["run_id"]
     from clippublisher.config import AppConfig as PublisherConfig
     from clippublisher.runner import QueuePublisherRunner
-    from common.seen_store import begin_publish, confirm_publish
+    from common.run_store import begin_publish, confirm_publish
 
     account_id = run["account_id"]
 
@@ -101,7 +101,7 @@ def _publish_clip(run: dict, runtime: Runtime, run_dir: Path, owner: str) -> Non
         on_publish_confirmed=mark_published,
         direct_youtube=(
             run.get("slot_key", "").startswith("platform-adhoc-")
-            and run.get("platforms") == ["youtube"]
+            and run.get("platform") == "youtube"
         ),
     ):
         raise RuntimeError(f"ClipPublisher did not publish the slot's queue item: {run_dir.name}")
@@ -115,14 +115,14 @@ def _run_youtube_replay(run: dict, runtime: Runtime) -> None:
     config = AppConfig.from_runtime(runtime, resolve_media_url=False)
     local_now = datetime.now(ZoneInfo(config.timezone_name))
     replay = YouTubeReplay(config)
-    if not run["clip_id"] or not run["queue_run_dir"]:
+    if not run["source_clip_id"] or not run["queue_run_dir"]:
         update_clip_run(
             run["run_id"], stage="skipped",
             error="No eligible clip was assigned to this YouTube replay slot.",
         )
         return
     def mark_publishing(clip_id: str) -> None:
-        update_clip_run(run["run_id"], stage="publishing", clip_id=clip_id)
+        update_clip_run(run["run_id"], stage="publishing", source_clip_id=clip_id)
 
     def mark_published() -> None:
         update_clip_run(run["run_id"], stage="published")

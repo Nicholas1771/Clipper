@@ -45,7 +45,7 @@ def install_postgres_state(test_case):
     def used_youtube_runs(_account):
         used = [
             dict(run) for run in all_runs()
-            if "youtube" in run["platforms"] and run["clip_id"] and run["stage"] in run_store.USED_STAGES
+            if run["platform"] == "youtube" and run["source_clip_id"] and run["stage"] in run_store.USED_STAGES
         ]
         return sorted(used, key=lambda run: run["slot_at"])
 
@@ -53,23 +53,30 @@ def install_postgres_state(test_case):
         slots = [dict(run) for run in REPLAY_SLOTS.values() if run["local_date"] == day.isoformat()]
         return sorted(slots, key=lambda run: run["slot_at"])
 
+    def set_replay_clip(run_id, pick):
+        REPLAY_SLOTS[run_id].update(
+            source_clip_id=pick["clip_id"], queue_run_dir=pick["queue_run_dir"],
+            creator_id=pick["creator_id"], creator_name=pick["creator_name"],
+        )
+
     def assign_replay_clips(picks):
         for run_id, pick in picks.items():
             run = REPLAY_SLOTS[run_id]
-            if run["stage"] not in {"pending", "queued"} or run["clip_id"]:
+            if run["stage"] not in {"pending", "queued"} or run["source_clip_id"]:
                 continue
             if pick is None:
                 run["stage"] = "skipped"
             else:
-                run.update({key: pick[key] for key in ("clip_id", "queue_run_dir", "creator_id", "creator_name")})
+                set_replay_clip(run_id, pick)
 
     def release_clip(run_id):
-        REPLAY_SLOTS[run_id].update(clip_id=None, queue_run_dir=None)
+        REPLAY_SLOTS[run_id].update(source_clip_id=None, queue_run_dir=None)
 
     for name, replacement in (
         ("get_run", get_run), ("folder_runs", folder_runs), ("update_run", update_run),
         ("used_youtube_runs", used_youtube_runs), ("replay_runs", replay_runs),
-        ("assign_replay_clips", assign_replay_clips), ("release_clip", release_clip),
+        ("assign_replay_clips", assign_replay_clips), ("set_replay_clip", set_replay_clip),
+        ("release_clip", release_clip),
     ):
         test_case.enterContext(mock.patch.object(run_store, name, side_effect=replacement))
 
@@ -106,8 +113,8 @@ def register_run(name: str, *, stage="publisher", **changes):
     RUNS[name] = {
         "run_id": name, "account_id": "test", "slot_key": "instagram-000",
         "slot_at": datetime(2026, 10, 14, 12, tzinfo=timezone.utc), "kind": "clip", "stage": stage,
-        "platforms": ["instagram"], "creator_id": "sample", "creator_name": "Sample", "queue_run_dir": name,
-        "clip_id": None, "media_id": None, "post_url": None, "published_at": None, "error": None,
+        "platform": "instagram", "creator_id": "sample", "creator_name": "Sample", "queue_run_dir": name,
+        "source_clip_id": None, "post_id": None, "post_url": None, "published_at": None, "error": None,
         "local_date": "2026-10-14",
         **changes,
     }

@@ -29,30 +29,6 @@ def _connection() -> Iterator:
         connection.close()
 
 
-def load_attempted_ids(account: str, creator: str) -> set[str]:
-    _validate(account, creator)
-    with _connection() as connection, connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT clip_id FROM clipper.attempted_candidates WHERE account_id = %s AND creator_id = %s",
-            (account, creator),
-        )
-        return {row[0] for row in cursor.fetchall()}
-
-
-def reserve_candidate(account: str, creator: str, clip_id: str) -> bool:
-    _validate(account, creator)
-    if not isinstance(clip_id, str) or not clip_id:
-        raise ValueError("A nonempty candidate identifier is required.")
-    with _connection() as connection, connection.cursor() as cursor:
-        cursor.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_ID,))
-        cursor.execute(
-            "INSERT INTO clipper.attempted_candidates (account_id, creator_id, clip_id) "
-            "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING RETURNING clip_id",
-            (account, creator, clip_id),
-        )
-        return cursor.fetchone() is not None
-
-
 def load_candidate_cache(account: str, creator: str) -> dict[str, Any] | None:
     _validate(account, creator)
     with _connection() as connection, connection.cursor() as cursor:

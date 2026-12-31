@@ -140,11 +140,9 @@ def send_scheduled_failure_alert(*, queue_dir: Path, stage: str, error_type: str
         logger.warning("Could not send the %s failure alert without scheduled slot details.", stage, exc_info=True)
         return False
 
-    from common.platforms import PLATFORM_LABELS, normalize_platforms
+    from common.platforms import PLATFORM_LABELS
 
-    platforms = normalize_platforms(run["platforms"])
-    platform_text = ", ".join(PLATFORM_LABELS[platform] for platform in platforms)
-    platform = PLATFORM_LABELS[platforms[0]] if len(platforms) == 1 else ""
+    platform_text = platform = PLATFORM_LABELS[run["platform"]]
     creator = str(run["creator_name"] or "").strip()
     lines = [
         "Publish Failure",

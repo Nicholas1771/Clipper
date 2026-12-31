@@ -205,14 +205,14 @@ class ClipRunStateTests(unittest.TestCase):
                 slot_at=datetime(2026, 10, 14, 17, tzinfo=timezone.utc),
                 creator_id="samplecreator",
                 creator_name="Sample Creator",
-                platforms=["instagram"],
+                platform="instagram",
             )
 
         self.assertRegex(run_id, r"^sampleclips-20261014-platform-adhoc-[0-9a-f]{32}$")
         query, values = cursor.execute.call_args.args
         self.assertIn("'clip', 'queued'", query)
         self.assertEqual("sampleclips", values[1])
-        self.assertEqual(["instagram"], values[5])
+        self.assertEqual("instagram", values[5])
 
 
 if __name__ == "__main__":

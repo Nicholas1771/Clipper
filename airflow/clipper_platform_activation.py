@@ -36,7 +36,7 @@ def schedule_cutover(selector: str, now: datetime, *, allow_uncertain: bool = Fa
                         raise RuntimeError(f"Account {account} is not registered.")
                     if existing_activation[0] is not None:
                         cursor.execute(
-                            "SELECT run_id FROM clipper.clip_runs "
+                            "SELECT run_id FROM clipper.run "
                             "WHERE account_id=%s AND stage='publish_uncertain' LIMIT 1",
                             (account,),
                         )
@@ -49,7 +49,7 @@ def schedule_cutover(selector: str, now: datetime, *, allow_uncertain: bool = Fa
 
                     start = dates[account]
                     cursor.execute(
-                        "SELECT run_id FROM clipper.clip_runs "
+                        "SELECT run_id FROM clipper.run "
                         "WHERE account_id=%s AND stage='publish_uncertain' LIMIT 1",
                         (account,),
                     )
@@ -60,7 +60,7 @@ def schedule_cutover(selector: str, now: datetime, *, allow_uncertain: bool = Fa
                             "reconcile it before cutover."
                         )
                     cursor.execute(
-                        "SELECT 1 FROM clipper.clip_runs WHERE account_id=%s AND local_date >= %s "
+                        "SELECT 1 FROM clipper.run WHERE account_id=%s AND local_date >= %s "
                         "AND slot_key NOT LIKE 'instagram-%%' AND slot_key NOT LIKE 'youtube-%%' "
                         "AND slot_key NOT LIKE 'platform-adhoc-%%' LIMIT 1",
                         (account, start),

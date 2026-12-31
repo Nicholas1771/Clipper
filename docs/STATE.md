@@ -25,7 +25,7 @@ sudo -u postgres psql -d clipper_state
 | `airflow/clipper_state.py` | Account registry and validation, run claims and status changes |
 | `common/job.py` | Current account and run ID, used by stores and alerts |
 | `common/run_store.py` | Run rows: stages and shared reads and updates |
-| `common/*_store.py` | One store per other state area: seen, candidates, credentials, reporting |
+| `common/*_store.py` | One store per other state area: candidates, credentials, reporting |
 
 ## Changing configuration
 
@@ -94,7 +94,7 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | Sourcing | `source_attempts_per_slot`, `allow_download_bypass` |
 | AI | `gemini_model`, `watermark_model`, `kick_placement_model`, `context_model`, `gemini_timeout_seconds` |
 | Editing | `title_prefix`, `source_contrast`, `source_sharpness`, `watermark_top_y`, `watermark_bottom_y`, `watermark_opacity`, `watermark_size`, `watermark_font_file`, `watermark_font_name`, `kick_overlay_top_y`, `kick_overlay_bottom_y`, `trim_start_seconds`, `trim_end_seconds`, `audio_pitch_scale` |
-| Publishing | `ready_stability_seconds`, `facebook_app_id`, `youtube_client_id`, `instagram_insights_api_version`, `media_base_url`, `r2_*`, `s3_*` |
+| Publishing | `ready_stability_seconds`, `facebook_app_id`, `youtube_client_id`, `instagram_insights_api_version`, `post_view_threshold`, `media_base_url`, `r2_*`, `s3_*` |
 | Email | `alert_email_enabled`, `alert_email_smtp_host`, `alert_email_smtp_port`, `alert_email_use_tls`, `alert_email_from`, `alert_email_to`, `alert_email_timeout_seconds` |
 
 **`credential_state`**: platform tokens. Key: `account_id`; `instagram_access_token`, `instagram_token_type`, `instagram_page_id`, `instagram_token_expires_at`, `instagram_token_source`, `instagram_updated_at`, `youtube_refresh_token`, `youtube_updated_at`. Never put these in logs or documentation.
@@ -103,13 +103,11 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 
 | Table | Key | Contents |
 |---|---|---|
-| `clip_runs` | `run_id`; unique `(account_id, local_date, slot_key)` | Everything about a run: `slot_at`, `kind`, [`stage`](PIPELINE.md#runs), `platforms`, `creator_id`, `creator_name`, `queue_run_dir`, `clip_id`, `media_id`, `post_url`, `published_at`, `error`, `execution_owner` |
+| `clip` | `id`; one non-rejected row per `run_id` and per `(account_id, local_date, slot_key)` | Every [run](PIPELINE.md#runs) and every rejected source clip: `slot_at`, `kind`, `platform`, `stage`, `rejection_reason`, `creator_id`, `creator_name`, `queue_run_dir`, `source_clip_id`, `source_url`, `source_account_name`, `source_clip_view_count`, `source_likes`, `source_shares`, `source_comments`, `source_saves`, `source_clip_age_hours`, `viral_score`, `post_id`, `post_url`, `published_at`, `post_view_count`, `post_views_checked_at`, `error`, `execution_owner` |
 | `platform_daily_plans` | `account_id`, `platform`, `local_date` | `timezone_name`, `plan` |
-| `seen_history` | `account_id`, `clip_id` | Published clips |
-| `attempted_candidates` | `account_id`, `creator_id`, `clip_id` | Clips already tried |
 | `candidate_caches` | `account_id`, `creator_id` | Search results not yet used |
 
-The candidate tables reference `account_creator`, so removing a creator removes its history.
+The view `run` is `clip` without the rejected rows. A source clip is on at most one sourced run per account. Removing a creator removes its candidate cache, not its clip history.
 
 ## Reports and upkeep
 
@@ -117,7 +115,6 @@ The candidate tables reference `account_creator`, so removing a creator removes 
 |---|---|
 | `reporting_apify` | Search usage (`results` is successful pages; the name predates Litescrape) |
 | `reporting_gemini` | Gemini calls, tokens and cost |
-| `eod_top_posts` | Monthly top posts and view counts |
 | `retention_policies` | Cleanup periods, see [DAGS.md](DAGS.md#clipper_cleanup) |
 | `fixed_costs` | Daily costs not metered per call, for the [dashboard](DASHBOARD.md) |
 

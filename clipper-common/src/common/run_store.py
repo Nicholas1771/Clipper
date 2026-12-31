@@ -1,10 +1,15 @@
-"""Each run is one row of clipper.clip_runs; `stage` says where it is."""
+"""Runs are the clipper.run view; `stage` says where each one is.
+
+The view is clipper.clip without its 'rejected' rows: the source clips that runs turned down.
+"""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import date, datetime
 import logging
 from pathlib import Path
-from typing import Any
+import re
+from typing import Any, Iterator
 
 from common import db
 from common.job import current_account, current_job
@@ -22,27 +27,58 @@ ACTIVE_STAGES = ("queued", *WORKING_STAGES)
 # A YouTube run that got this far has used its clip: it is never posted to YouTube again.
 USED_STAGES = ("publishing", "published", "failed", "publish_uncertain")
 
+# What a source clip looked like when it was picked.
+SOURCE_COLUMNS = (
+    "source_clip_id", "source_url", "source_account_name", "source_clip_view_count", "source_likes",
+    "source_shares", "source_comments", "source_saves", "source_clip_age_hours", "viral_score",
+)
 COLUMNS = (
-    "run_id", "account_id", "local_date", "slot_key", "slot_at", "kind", "stage", "platforms",
-    "creator_id", "creator_name", "queue_run_dir", "clip_id", "media_id", "post_url", "published_at", "error",
+    "run_id", "account_id", "local_date", "slot_key", "slot_at", "kind", "stage", "platform",
+    "creator_id", "creator_name", "queue_run_dir", *SOURCE_COLUMNS, "post_id", "post_url", "published_at", "error",
 )
 UPDATABLE = frozenset({
-    "stage", "queue_run_dir", "clip_id", "media_id", "post_url", "published_at", "error",
+    "stage", "queue_run_dir", "source_clip_id", "post_id", "post_url", "published_at", "error",
     "creator_id", "creator_name",
 })
 _SELECT = "SELECT " + ", ".join(
     "local_date::text" if column == "local_date" else column for column in COLUMNS
-) + " FROM clipper.clip_runs"
+) + " FROM clipper.run"
+_SOURCE_LIST = ", ".join(SOURCE_COLUMNS)
+_RUN_LIST = "run_id, account_id, local_date, slot_key, slot_at, kind, platform, creator_id, creator_name"
+_ACCOUNT_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
+_OWNER = re.compile(r"[a-f0-9]{64}\Z")
+_LOCK_ID = 1129072976
 
 
-def _query(where: str, params: tuple) -> list[dict[str, Any]]:
+@contextmanager
+def _transaction() -> Iterator:
     connection = db.connect()
     try:
         with connection, connection.cursor() as cursor:
-            cursor.execute(f"{_SELECT} WHERE {where}", params)
-            return [dict(zip(COLUMNS, row)) for row in cursor.fetchall()]
+            yield cursor
     finally:
         connection.close()
+
+
+@contextmanager
+def _locked() -> Iterator:
+    """A transaction that no other clip claim or publish can interleave with."""
+    with _transaction() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_ID,))
+        yield cursor
+
+
+def _validate(account: str, source_clip_id: str | None = None) -> None:
+    if not isinstance(account, str) or not _ACCOUNT_ID.fullmatch(account):
+        raise ValueError("A valid explicit account identifier is required.")
+    if source_clip_id is not None and (not isinstance(source_clip_id, str) or not source_clip_id):
+        raise ValueError("A nonempty source clip identifier is required.")
+
+
+def _query(where: str, params: tuple) -> list[dict[str, Any]]:
+    with _transaction() as cursor:
+        cursor.execute(f"{_SELECT} WHERE {where}", params)
+        return [dict(zip(COLUMNS, row)) for row in cursor.fetchall()]
 
 
 def get_run(run_id: str) -> dict[str, Any] | None:
@@ -74,58 +110,190 @@ def run_for_folder(run_dir: Path) -> dict[str, Any] | None:
     return folder_runs().get(run_dir.name)
 
 
+# ----- source clips ---------------------------------------------------------
+
+def _require_no_uncertain_publish(cursor: Any, account: str, action: str) -> None:
+    cursor.execute(
+        "SELECT run_id FROM clipper.run WHERE account_id = %s AND kind = 'clip' "
+        "AND stage = 'publish_uncertain' LIMIT 1",
+        (account,),
+    )
+    if cursor.fetchone() is not None:
+        raise RuntimeError(f"Account {account} has an uncertain publish; reconcile it before {action}.")
+
+
+def used_clip_ids(account: str) -> set[str]:
+    """Every source clip the account has put on a run or turned down."""
+    _validate(account)
+    with _locked() as cursor:
+        _require_no_uncertain_publish(cursor, account, "sourcing")
+        cursor.execute(
+            "SELECT source_clip_id FROM clipper.clip WHERE account_id = %s AND source_clip_id IS NOT NULL",
+            (account,),
+        )
+        return {row[0] for row in cursor.fetchall()}
+
+
+def _lock_run(cursor: Any, run_id: str) -> tuple[str, str | None]:
+    cursor.execute("SELECT account_id, source_clip_id FROM clipper.run WHERE run_id = %s FOR UPDATE", (run_id,))
+    row = cursor.fetchone()
+    if row is None:
+        raise ValueError("Clip run does not exist.")
+    return row[0], row[1]
+
+
+def _is_used(cursor: Any, account: str, source_clip_id: str) -> bool:
+    cursor.execute(
+        "SELECT 1 FROM clipper.clip WHERE account_id = %s AND source_clip_id = %s LIMIT 1", (account, source_clip_id),
+    )
+    return cursor.fetchone() is not None
+
+
+def _set_source(cursor: Any, run_id: str, source: dict[str, Any]) -> None:
+    assignments = ", ".join(f"{column} = %s" for column in SOURCE_COLUMNS)
+    cursor.execute(
+        f"UPDATE clipper.run SET {assignments}, updated_at = now() WHERE run_id = %s",
+        (*(source.get(column) for column in SOURCE_COLUMNS), run_id),
+    )
+
+
+def claim_clip(run_id: str, source: dict[str, Any]) -> bool:
+    """Put a source clip on a run. False if the account has already used it."""
+    with _locked() as cursor:
+        account, current = _lock_run(cursor, run_id)
+        _validate(account, source.get("source_clip_id"))
+        if _is_used(cursor, account, source["source_clip_id"]):
+            return False
+        if current:
+            cursor.execute(
+                f"INSERT INTO clipper.clip ({_RUN_LIST}, {_SOURCE_LIST}, stage, rejection_reason) "
+                f"SELECT {_RUN_LIST}, {_SOURCE_LIST}, 'rejected', "
+                "'Sourcing was interrupted before this clip was saved.' FROM clipper.run WHERE run_id = %s",
+                (run_id,),
+            )
+        _set_source(cursor, run_id, source)
+    return True
+
+
+def reject_clip(run_id: str, source: dict[str, Any], reason: str) -> None:
+    """Record that a run turned a source clip down, and take it off the run."""
+    with _locked() as cursor:
+        account, current = _lock_run(cursor, run_id)
+        _validate(account, source.get("source_clip_id"))
+        if current == source["source_clip_id"]:
+            _set_source(cursor, run_id, {})
+        if not _is_used(cursor, account, source["source_clip_id"]):
+            cursor.execute(
+                f"INSERT INTO clipper.clip ({_RUN_LIST}, stage, rejection_reason, {_SOURCE_LIST}) "
+                f"SELECT {_RUN_LIST}, 'rejected', %s, {', '.join(['%s'] * len(SOURCE_COLUMNS))} "
+                "FROM clipper.run WHERE run_id = %s",
+                (reason[:1000], *(source.get(column) for column in SOURCE_COLUMNS), run_id),
+            )
+
+
+def begin_publish(account: str, run_id: str, owner: str, source_clip_id: str, queue_run_dir: str) -> None:
+    _validate(account, source_clip_id)
+    if not isinstance(owner, str) or not _OWNER.fullmatch(owner) or not run_id or not queue_run_dir:
+        raise ValueError("A run, execution owner, and queue directory are required.")
+    with _locked() as cursor:
+        _require_no_uncertain_publish(cursor, account, "publishing")
+        cursor.execute(
+            "SELECT 1 FROM clipper.run WHERE account_id = %s AND source_clip_id = %s "
+            "AND stage = 'published' AND run_id <> %s LIMIT 1",
+            (account, source_clip_id, run_id),
+        )
+        if cursor.fetchone() is not None:
+            raise RuntimeError("The clip has already been published for this account.")
+        cursor.execute(
+            "UPDATE clipper.run SET stage = 'publishing', source_clip_id = %s, "
+            "queue_run_dir = %s, updated_at = now() "
+            "WHERE run_id = %s AND account_id = %s AND execution_owner = %s "
+            "AND stage = 'publisher' AND kind = 'clip'",
+            (source_clip_id, queue_run_dir, run_id, account, owner),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Run is not owned and ready to publish.")
+
+
+def confirm_publish(account: str, run_id: str, owner: str, source_clip_id: str) -> None:
+    _validate(account, source_clip_id)
+    if not isinstance(owner, str) or not _OWNER.fullmatch(owner) or not run_id:
+        raise ValueError("A run and execution owner are required.")
+    with _locked() as cursor:
+        cursor.execute(
+            "UPDATE clipper.run SET stage = 'published', published_at = now(), updated_at = now() "
+            "WHERE run_id = %s AND account_id = %s AND execution_owner = %s "
+            "AND source_clip_id = %s AND stage = 'publishing' AND kind = 'clip'",
+            (run_id, account, owner, source_clip_id),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Run is not owned and awaiting publish confirmation.")
+
+
+# ----- YouTube replay ---------------------------------------------------------
+
 def used_youtube_runs(account: str) -> list[dict[str, Any]]:
     """Every run whose clip went to YouTube, or was tried."""
     return _query(
-        "account_id = %s AND platforms ? 'youtube' AND clip_id IS NOT NULL AND stage = ANY(%s) ORDER BY slot_at",
+        "account_id = %s AND platform = 'youtube' AND source_clip_id IS NOT NULL AND stage = ANY(%s) "
+        "ORDER BY slot_at",
         (account, list(USED_STAGES)),
     )
 
 
 def replay_runs(account: str, day: date) -> list[dict[str, Any]]:
-    """One day's YouTube replay slots. The clip to repost is in clip_id and queue_run_dir."""
+    """One day's YouTube replay slots, with the clip to repost."""
     return _query(
         "account_id = %s AND local_date = %s AND kind = 'youtube_replay' ORDER BY slot_at, run_id", (account, day),
     )
 
 
+def _set_replay_clip(cursor: Any, run_id: str, pick: dict[str, str], condition: str = "") -> None:
+    cursor.execute(
+        "UPDATE clipper.run SET source_clip_id = %s, queue_run_dir = %s, creator_id = %s, "
+        f"creator_name = %s, updated_at = now() WHERE run_id = %s{condition}",
+        (pick["clip_id"], pick["queue_run_dir"], pick["creator_id"], pick["creator_name"], run_id),
+    )
+    if cursor.rowcount:
+        # Carry over how the clip looked when it was sourced for Instagram.
+        columns = ", ".join(SOURCE_COLUMNS[1:])
+        cursor.execute(
+            f"UPDATE clipper.run AS r SET ({columns}) = (SELECT {columns} FROM clipper.run AS s "
+            "WHERE s.account_id = r.account_id AND s.source_clip_id = r.source_clip_id AND s.kind = 'clip') "
+            "WHERE r.run_id = %s",
+            (run_id,),
+        )
+
+
+def set_replay_clip(run_id: str, pick: dict[str, str]) -> None:
+    with _transaction() as cursor:
+        _set_replay_clip(cursor, run_id, pick)
+
+
 def assign_replay_clips(picks: dict[str, dict[str, str] | None]) -> None:
     """Give each open replay slot its clip, or skip it when there is none, in one transaction."""
-    connection = db.connect()
-    try:
-        with connection, connection.cursor() as cursor:
-            for run_id, pick in picks.items():
-                if pick is None:
-                    cursor.execute(
-                        "UPDATE clipper.clip_runs SET stage = 'skipped', updated_at = now(), "
-                        "error = 'No eligible clip was assigned to this YouTube replay slot.' "
-                        "WHERE run_id = %s AND stage IN ('pending', 'queued') AND clip_id IS NULL",
-                        (run_id,),
-                    )
-                else:
-                    cursor.execute(
-                        "UPDATE clipper.clip_runs SET clip_id = %s, queue_run_dir = %s, creator_id = %s, "
-                        "creator_name = %s, updated_at = now() "
-                        "WHERE run_id = %s AND stage IN ('pending', 'queued') AND clip_id IS NULL",
-                        (pick["clip_id"], pick["queue_run_dir"], pick["creator_id"], pick["creator_name"], run_id),
-                    )
-    finally:
-        connection.close()
+    open_slot = " AND stage IN ('pending', 'queued') AND source_clip_id IS NULL"
+    with _transaction() as cursor:
+        for run_id, pick in picks.items():
+            if pick is None:
+                cursor.execute(
+                    "UPDATE clipper.run SET stage = 'skipped', updated_at = now(), "
+                    "error = 'No eligible clip was assigned to this YouTube replay slot.' "
+                    f"WHERE run_id = %s{open_slot}",
+                    (run_id,),
+                )
+            else:
+                _set_replay_clip(cursor, run_id, pick, open_slot)
 
 
 def release_clip(run_id: str) -> None:
-    """Take an unposted clip off a run so that it stays eligible."""
-    connection = db.connect()
-    try:
-        with connection, connection.cursor() as cursor:
-            cursor.execute(
-                "UPDATE clipper.clip_runs SET clip_id = NULL, queue_run_dir = NULL, updated_at = now() "
-                "WHERE run_id = %s",
-                (run_id,),
-            )
-    finally:
-        connection.close()
+    """Take an unposted clip off a replay slot so that it stays eligible."""
+    with _transaction() as cursor:
+        _set_source(cursor, run_id, {})
+        cursor.execute("UPDATE clipper.run SET queue_run_dir = NULL WHERE run_id = %s", (run_id,))
 
+
+# ----- updates ----------------------------------------------------------------
 
 def update_run(run_id: str, **changes: Any) -> None:
     unknown = set(changes) - UPDATABLE
@@ -137,21 +305,15 @@ def update_run(run_id: str, **changes: Any) -> None:
     if "error" in changes:
         changes["error"] = changes["error"][:1000]
     assignments = ", ".join(["updated_at = now()", *(f"{column} = %s" for column in changes)])
-    connection = db.connect()
-    try:
-        with connection, connection.cursor() as cursor:
-            cursor.execute(
-                f"UPDATE clipper.clip_runs SET {assignments} WHERE run_id = %s", (*changes.values(), run_id),
-            )
-            if cursor.rowcount != 1:
-                raise ValueError("Clip run does not exist.")
-    finally:
-        connection.close()
+    with _transaction() as cursor:
+        cursor.execute(f"UPDATE clipper.run SET {assignments} WHERE run_id = %s", (*changes.values(), run_id))
+        if cursor.rowcount != 1:
+            raise ValueError("Clip run does not exist.")
 
 
-def save_post(run_id: str, media_id: str, post_url: str, published_at: datetime, **creator: str | None) -> None:
+def save_post(run_id: str, post_id: str, post_url: str, published_at: datetime, **creator: str | None) -> None:
     """Record where an upload ended up. Never raises: accounting must not turn a successful post into a failure."""
     try:
-        update_run(run_id, media_id=media_id or None, post_url=post_url or None, published_at=published_at, **creator)
+        update_run(run_id, post_id=post_id or None, post_url=post_url or None, published_at=published_at, **creator)
     except Exception:
         logger.exception("Could not record the published post of run %s.", run_id)

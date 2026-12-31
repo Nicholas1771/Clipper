@@ -48,11 +48,16 @@ def archive(queue, name, *, clip_id, media_id="", when=YESTERDAY_NOON, youtube_i
     if video:
         (run / "editor" / "clip_edited.mp4").write_bytes(b"video")
     (run / "editor" / "youtube_description.txt").write_text(f"yt {clip_id}", encoding="utf-8")
-    platforms = [name for name, post in (("instagram", media_id), ("youtube", youtube_id)) if post]
+    platform = "instagram" if media_id else "youtube"
     register_run(
-        name, stage=stage, platforms=platforms, clip_id=clip_id, media_id=media_id or youtube_id,
+        name, stage=stage, platform=platform, source_clip_id=clip_id, post_id=media_id or youtube_id,
         published_at=when if stage == "published" else None,
     )
+    if media_id and youtube_id:
+        REPLAY_SLOTS[f"used-{clip_id}"] = {
+            "run_id": f"used-{clip_id}", "platform": "youtube", "stage": "published", "source_clip_id": clip_id,
+            "kind": "clip", "local_date": when.date().isoformat(), "slot_at": when,
+        }
     return run
 
 
@@ -64,15 +69,15 @@ def schedule(*hours, day=TODAY):
     for hour in hours:
         REPLAY_SLOTS[slot_id(hour, day)] = {
             "run_id": slot_id(hour, day), "account_id": "test", "kind": "youtube_replay", "stage": "pending",
-            "platforms": ["youtube"], "local_date": day.isoformat(),
+            "platform": "youtube", "local_date": day.isoformat(),
             "slot_at": datetime(day.year, day.month, day.day, hour, tzinfo=NY), "creator_id": "", "creator_name": "",
-            "clip_id": None, "queue_run_dir": None, "media_id": None, "post_url": None, "published_at": None,
+            "source_clip_id": None, "queue_run_dir": None, "post_id": None, "post_url": None, "published_at": None,
         }
 
 
 def earlier_post(day, clip_id):
     schedule(9, day=day)
-    REPLAY_SLOTS[slot_id(9, day)].update(stage="published", clip_id=clip_id)
+    REPLAY_SLOTS[slot_id(9, day)].update(stage="published", source_clip_id=clip_id)
 
 
 def make_config(queue):
@@ -141,7 +146,7 @@ class ReplayTestCase(unittest.TestCase):
     def assigned(self, day=TODAY):
         slots = sorted((run for run in REPLAY_SLOTS.values() if run["local_date"] == day.isoformat()),
                        key=lambda run: run["slot_at"])
-        return [run["clip_id"] for run in slots if run["clip_id"]]
+        return [run["source_clip_id"] for run in slots if run["source_clip_id"]]
 
     def slot(self, hour):
         return REPLAY_SLOTS[slot_id(hour)]
@@ -151,7 +156,7 @@ class ReplayTestCase(unittest.TestCase):
         run = self.slot(hour)
 
         def started(clip_id):
-            run.update(stage="publishing", clip_id=clip_id)
+            run.update(stage="publishing", source_clip_id=clip_id)
 
         def confirmed():
             run["stage"] = "published"
@@ -463,7 +468,7 @@ class ProcessDueTests(ReplayTestCase):
         self.assertTrue(self.post(9))
         self.upload.assert_called_once()
         self.assertEqual("c", self.upload.call_args.args[1].clip_id)
-        self.assertEqual("c", self.slot(9)["clip_id"])
+        self.assertEqual("c", self.slot(9)["source_clip_id"])
         self.assertEqual(str(self.queue / "Archive" / "run_c"), self.slot(9)["queue_run_dir"])
         self.assertEqual({"a", "b"}, {call.kwargs["clip_id"] for call in self.failed.call_args_list})
         self.assertIn("next-ranked clip: c (10 Instagram views)", self.failed.call_args.kwargs["details"])
@@ -473,7 +478,7 @@ class ProcessDueTests(ReplayTestCase):
         self.screen.side_effect = replay_module.YouTubeScreeningError("AI unavailable")
         with self.assertLogs(replay_module.logger, "ERROR"):
             self.assertFalse(self.post(9))
-        self.assertIsNone(self.slot(9)["clip_id"])
+        self.assertIsNone(self.slot(9)["source_clip_id"])
         self.upload.assert_not_called()
         self.failed.assert_not_called()
 
@@ -521,7 +526,7 @@ class ProcessDueTests(ReplayTestCase):
         self.ig.assert_not_called()
         self.assertEqual("youtube", self.posted.call_args.kwargs["platform"])
         # The post is durable before anyone is told the upload succeeded.
-        self.assertEqual(("published", "yt-a"), (stage_at_notify[0]["stage"], stage_at_notify[0]["media_id"]))
+        self.assertEqual(("published", "yt-a"), (stage_at_notify[0]["stage"], stage_at_notify[0]["post_id"]))
 
     def test_run_is_marked_publishing_with_its_clip_before_upload(self):
         self.prepared()
@@ -529,7 +534,7 @@ class ProcessDueTests(ReplayTestCase):
 
         def upload(config, item, **kwargs):
             kwargs["on_upload_started"]()
-            events.append((self.slot(12)["stage"], self.slot(12)["clip_id"], item.clip_id))
+            events.append((self.slot(12)["stage"], self.slot(12)["source_clip_id"], item.clip_id))
             return {"id": "yt-b"}
 
         self.upload.side_effect = upload
@@ -547,7 +552,7 @@ class ProcessDueTests(ReplayTestCase):
         with self.assertRaises(KeyboardInterrupt):
             self.post(9)
         self.upload.reset_mock(side_effect=True)
-        self.slot(12).update(clip_id="a", queue_run_dir=self.slot(9)["queue_run_dir"])
+        self.slot(12).update(source_clip_id="a", queue_run_dir=self.slot(9)["queue_run_dir"])
         with self.assertLogs(replay_module.logger, "ERROR"):
             self.assertFalse(self.post(12))
         self.upload.assert_not_called()

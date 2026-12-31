@@ -17,49 +17,55 @@ def dt(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
+def post(run_id, published_at, views_=None, checked_at=None, post_id=None):
+    return views.Post("a", run_id, run_id if post_id is None else post_id, "", run_id, "", published_at,
+                      views_, checked_at)
+
+
 class TopPostsTests(unittest.TestCase):
     def setUp(self):
-        settings = patch.object(views, "load_settings", return_value={"instagram_insights_api_version": "v24.0"})
+        settings = patch.object(views, "load_settings", return_value={
+            "instagram_insights_api_version": "v24.0", "post_view_threshold": 1000,
+        })
         settings.start()
         self.addCleanup(settings.stop)
 
     def test_discovery_skips_unpublishable_rows_and_resets_at_month_boundary(self):
         cutoff = dt("2026-02-02T23:00:00-05:00")
         rows = [
-            ("a", "recent", "ig", "clip", "Creator", dt("2026-02-01T10:00:00-05:00")),
-            ("a", "old", "old-ig", "old", "", dt("2026-01-31T23:30:00-05:00")),
-            ("a", "future", "future-ig", "future", "", dt("2026-02-03T00:00:00-05:00")),
-            ("a", "no-media", None, "no-media", "", dt("2026-02-02T10:00:00-05:00")),
+            post("recent", dt("2026-02-01T10:00:00-05:00")),
+            post("old", dt("2026-01-31T23:30:00-05:00")),
+            post("old-tracked", dt("2026-01-31T23:30:00-05:00"), 5000),
+            post("future", dt("2026-02-03T00:00:00-05:00")),
+            post("no-media", dt("2026-02-02T10:00:00-05:00"), post_id=""),
         ]
-        found = views.discover_posts(rows, cutoff)
-        self.assertEqual({("a", "instagram", "ig")}, set(found))
+        self.assertEqual({"recent"}, set(views.discover_posts(rows, cutoff)))
 
     def test_discovery_uses_elapsed_72_hours_across_dst(self):
         cutoff = dt("2026-03-10T23:00:00-04:00")
-        rows = []
-        for name, hours in (("inside", 72), ("outside", 73)):
-            when = cutoff.astimezone(timezone.utc) - timedelta(hours=hours)
-            rows.append(("a", name, name, name, "", when))
-        found = views.discover_posts(rows, cutoff)
-        self.assertEqual({("a", "instagram", "inside")}, set(found))
+        rows = [
+            post(name, cutoff.astimezone(timezone.utc) - timedelta(hours=hours))
+            for name, hours in (("inside", 72), ("outside", 73))
+        ]
+        self.assertEqual({"inside"}, set(views.discover_posts(rows, cutoff)))
 
     def test_ranking_threshold_tracking_stale_counts_and_failures(self):
         cutoff = dt("2026-12-28T23:00:00-05:00")
         old = dt("2026-12-10T12:00:00-05:00")
         last_check = dt("2026-12-27T23:00:00-05:00")
         posts = [
-            views.Post("a", "instagram", "ig", "new", "Creator", cutoff),
-            views.Post("a", "instagram", "exact", "not-qualified", "", cutoff),
-            views.Post("a", "instagram", "tracked", "tracked", "", old, 1500, last_check),
-            views.Post("a", "instagram", "gone", "unavailable", "", old, 1200, last_check),
-            views.Post("a", "youtube", "yt", "youtube", "", old, 5000, last_check),
+            post("new", cutoff),
+            post("not-qualified", cutoff),
+            post("tracked", old, 1500, last_check),
+            post("unavailable", old, 1200, last_check),
         ]
-        def instagram(media, *args, **kwargs):
-            if media == "gone":
-                raise views.TransientInsightsError("unavailable")
-            return {"ig": 2001, "exact": 1000, "tracked": 999}[media]
 
-        with patch.object(views, "load_posts", return_value=({p.key: p for p in posts}, {"a": "token"})), \
+        def instagram(media, *args, **kwargs):
+            if media == "unavailable":
+                raise views.TransientInsightsError("unavailable")
+            return {"new": 2001, "not-qualified": 1000, "tracked": 999}[media]
+
+        with patch.object(views, "load_posts", return_value=({p.run_id: p for p in posts}, {"a": "token"})), \
              patch.object(views, "fetch_instagram_views", side_effect=instagram), \
              patch.object(views, "save_posts") as save:
             body = "\n".join(views.build_top_posts(["a"], cutoff))
@@ -68,42 +74,17 @@ class TopPostsTests(unittest.TestCase):
         self.assertIn("last checked 2026-12-27 23:00 EST", body)
         self.assertIn("unavailable for 1 Instagram post", body)
         self.assertNotIn("not-qualified", body)
-        self.assertNotIn("youtube", body.lower())
-        saved = save.call_args.args[0]
-        self.assertEqual({"new", "tracked"}, {post.clip_id for post in saved})
+        self.assertEqual({"new", "tracked"}, {item.run_id for item in save.call_args.args[0]})
 
-    def test_qualifying_post_remains_tracked_after_discovery_window(self):
-        first = dt("2026-12-01T23:00:00-05:00")
-        later = dt("2026-12-05T23:00:00-05:00")
-        post = views.Post("a", "instagram", "ig", "clip", "", first)
-        stored = {}
-
-        def load(_accounts, cutoff):
-            recent = {post.key: post} if cutoff == first else {}
-            recent.update(stored)
-            return recent, {"a": "token"}
-
-        def save(posts, _cutoff):
-            stored.update({item.key: item for item in posts})
-
-        with patch.object(views, "load_posts", side_effect=load), \
-             patch.object(views, "save_posts", side_effect=save), \
-             patch.object(views, "fetch_instagram_views", side_effect=[1001, 3000]):
-            views.build_top_posts(["a"], first)
-            body = "\n".join(views.build_top_posts(["a"], later))
-        self.assertIn("3,000 views", body)
-        self.assertEqual(3000, stored[post.key].views)
-
-    def test_tracked_posts_are_loaded_for_only_report_month(self):
+    def test_views_are_saved_on_the_run(self):
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchall.side_effect = [[], [], []]
+        checked = dt("2026-12-28T23:00:00-05:00")
         with patch.object(views, "connect_state_db", return_value=connection):
-            views.load_posts(["a"], dt("2027-01-01T23:00:00-05:00"))
-        statement, params = cursor.execute.call_args_list[1].args
-        self.assertEqual("2027-01-01", params[0].isoformat())
-        self.assertIn("platform = 'instagram'", statement)
-        self.assertEqual(3, cursor.execute.call_count)
+            views.save_posts([post("run-1", checked, 4200, checked)])
+        statement, params = cursor.execute.call_args.args
+        self.assertIn("post_view_count", statement)
+        self.assertEqual((4200, checked, "run-1", checked), params)
 
 
 if __name__ == "__main__":

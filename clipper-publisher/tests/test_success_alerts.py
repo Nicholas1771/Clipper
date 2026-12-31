@@ -28,7 +28,7 @@ class SuccessAlertTests(unittest.TestCase):
 
     def setUp(self):
         state = types.ModuleType("clipper_state")
-        state.get_clip_run = mock.Mock(return_value={"account_id": "sample", "platforms": ["instagram"]})
+        state.get_clip_run = mock.Mock(return_value={"account_id": "sample", "platform": "instagram"})
         state.get_next_scheduled_slot = mock.Mock(
             return_value=datetime(2026, 10, 17, 23, 55, tzinfo=timezone.utc)
         )
@@ -122,7 +122,7 @@ class SuccessAlertTests(unittest.TestCase):
         self.assertIn('a=1&amp;b=&quot;quoted&quot;', html)
 
     def test_youtube_replay_uses_zero_searches_and_same_sections(self):
-        self.state.get_clip_run.return_value["platforms"] = ["youtube"]
+        self.state.get_clip_run.return_value["platform"] = "youtube"
         self.state.get_next_scheduled_slot.return_value = datetime(2026, 10, 17, 23, 30, tzinfo=timezone.utc)
         details = self.details(replay=True)
         self.assertIn("Next scheduled run: 2026-10-17 19:30:00", details)
@@ -144,7 +144,7 @@ class SuccessAlertTests(unittest.TestCase):
         import types
 
         state = types.ModuleType("clipper_state")
-        state.get_clip_run = mock.Mock(return_value={"account_id": "sample", "platforms": ["instagram"]})
+        state.get_clip_run = mock.Mock(return_value={"account_id": "sample", "platform": "instagram"})
         state.get_next_scheduled_slot = mock.Mock(return_value=datetime(2026, 10, 17, 23, 30, tzinfo=timezone.utc))
         with mock.patch.dict(sys.modules, {"clipper_state": state}):
             self.assertIn("Next scheduled run: 2026-10-17 19:30:00", self.details())
@@ -155,7 +155,7 @@ class SuccessAlertTests(unittest.TestCase):
         import types
 
         state = types.ModuleType("clipper_state")
-        state.get_clip_run = mock.Mock(return_value={"account_id": "sample", "platforms": ["youtube"]})
+        state.get_clip_run = mock.Mock(return_value={"account_id": "sample", "platform": "youtube"})
         state.get_next_scheduled_slot = mock.Mock(return_value=datetime(2026, 10, 17, 23, 30, tzinfo=timezone.utc))
         with mock.patch.dict(sys.modules, {"clipper_state": state}), \
              job("sample", run_id="sample-youtube-000"):
@@ -168,7 +168,7 @@ class SuccessAlertTests(unittest.TestCase):
         import types
 
         state = types.ModuleType("clipper_state")
-        state.get_clip_run = mock.Mock(return_value={"account_id": "sample", "platforms": ["instagram"]})
+        state.get_clip_run = mock.Mock(return_value={"account_id": "sample", "platform": "instagram"})
         state.get_next_scheduled_slot = mock.Mock(return_value=datetime(2026, 10, 17, 23, 30, tzinfo=timezone.utc))
         with mock.patch.dict(sys.modules, {"clipper_state": state}):
             self.details()
@@ -188,9 +188,9 @@ class SuccessAlertTests(unittest.TestCase):
         self.assertIn("Next scheduled run: unavailable", result)
 
     def test_run_must_match_account_and_platform(self):
-        for run in ({"account_id": "other", "platforms": ["instagram"]},
-                    {"account_id": "sample", "platforms": []},
-                    {"account_id": "sample", "platforms": ["instagram", "youtube"]}):
+        for run in ({"account_id": "other", "platform": "instagram"},
+                    {"account_id": "sample", "platform": None},
+                    {"account_id": "sample", "platform": "tiktok"}):
             with self.subTest(run=run):
                 self.state.get_clip_run.return_value = run
                 with self.assertLogs(runner.logger, level="ERROR"):

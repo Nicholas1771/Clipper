@@ -246,21 +246,22 @@ async function costs() {
 async function clips() {
   const rows = await get("/api/clips");
   return [
-    el("h2", {}, "Instagram posts above 1,000 views"),
+    el("h2", {}, "Most-viewed Instagram posts"),
     el("p", { class: "muted" }, rows.length
       ? "Month of " + rows[0].report_month + ". Views are from the last end-of-day report that checked each post."
       : "Views are recorded by the 11 p.m. end-of-day report."),
     grid("clips", [["views", "Views", { num: true, render: (v) => Number(v).toLocaleString() }],
       ["account", "Account"], ["creator", "Creator"], ["platform", "Platform"], ["clip_id", "Clip"],
+      ["post_url", "Post", { render: (v) => link(v) || "" }],
       ["published_at", "Published", { render: when }], ["checked_at", "Views checked", { render: when }]],
-    rows, "No post has passed 1,000 views yet this month."),
+    rows, "No post has passed the view threshold yet this month."),
   ];
 }
 
 async function tables() {
   const list = await get("/api/tables");
   const current = state.table;
-  if (!list.some((t) => t.name === current.name)) current.name = list.some((t) => t.name === "clip_runs") ? "clip_runs" : list[0].name;
+  if (!list.some((t) => t.name === current.name)) current.name = list.some((t) => t.name === "clip") ? "clip" : list[0].name;
   const query = new URLSearchParams({ name: current.name, sort: current.sort, direction: current.direction, page: current.page, q: current.q });
   const result = await get("/api/table?" + query);
   const open = (name) => () => { Object.assign(current, { name, sort: "", direction: "", page: 0, q: "" }); render(); };

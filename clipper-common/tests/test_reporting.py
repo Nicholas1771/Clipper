@@ -87,7 +87,7 @@ class ReportingTests(unittest.TestCase):
 
     def test_scheduled_failure_alert_describes_the_current_run(self):
         run = {
-            "run_id": "run-1", "platforms": ["instagram", "youtube"], "creator_name": "Cuffem",
+            "run_id": "run-1", "platform": "youtube", "creator_name": "Cuffem",
             "slot_at": datetime(2026, 10, 15, 18, tzinfo=timezone.utc),
         }
         mail_settings = {
@@ -105,7 +105,7 @@ class ReportingTests(unittest.TestCase):
                 queue_dir=self.queue, stage="ClipSourcer", error_type="RuntimeError", details="Gemini timed out",
             ))
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
-        self.assertEqual("Clipper | KickzsClipz | IG/YT | Fail - ClipSourcer", message["Subject"])
+        self.assertEqual("Clipper | KickzsClipz | YT | Fail - ClipSourcer", message["Subject"])
         body = message.get_body(preferencelist=("plain",)).get_content()
         self.assertIn("Stage: ClipSourcer", body)
         self.assertIn("Scheduled for: 2026-10-15T18:00:00+00:00", body)

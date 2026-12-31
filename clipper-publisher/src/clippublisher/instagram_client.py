@@ -143,6 +143,22 @@ def get_media_status(config: AppConfig, media_id: str, *, access_token: str) -> 
     return payload.get("status_code", "UNKNOWN")
 
 
+def _permalink(media_id: str, access_token: str) -> str:
+    """The post's public URL. Never raises: the post has already succeeded."""
+    try:
+        response = requests.get(
+            f"https://graph.facebook.com/v20.0/{media_id}",
+            params={"fields": "permalink", "access_token": access_token},
+            timeout=(10, 60),
+        )
+        response.raise_for_status()
+        return str(response.json().get("permalink") or "")
+    except Exception as error:
+        # The exception text can contain the access token from the query string.
+        logger.warning("Could not read the permalink of Instagram media %s (%s).", media_id, type(error).__name__)
+        return ""
+
+
 def publish_to_instagram(
     config: AppConfig, item: QueueItem, *, access_token: str,
     on_publish_started: Callable[[], None] | None = None,
@@ -221,7 +237,7 @@ def publish_to_instagram(
                 raise RuntimeError("Instagram publish returned no media ID.")
             if on_publish_confirmed is not None:
                 on_publish_confirmed()
-            return result
+            return {**result, "url": _permalink(result["id"], access_token)}
 
         body = publish_response.text
         payload = {}
