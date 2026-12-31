@@ -12,17 +12,14 @@ Video and media files remain pipeline artifacts. Queue status, schedules, accoun
 
 ## Documentation
 
-- [Documentation index](docs/index.md)
-- [State and data](docs/state.md)
-- [Local development](docs/local-development.md)
-- [Production deployment](docs/production-deployment.md)
-- [AWS and secrets](docs/aws-ssm.md)
-- [Airflow](docs/airflow.md)
-- [Scheduler](docs/scheduler.md)
-- [Sourcer](docs/sourcer.md) and [Litescrape](docs/litescrape.md)
-- [AI](docs/ai.md)
-- [Editor](docs/editor.md)
-- [Publisher](docs/publisher.md)
+- [Pipeline](docs/PIPELINE.md): scheduling, sourcing, AI, editing and publishing
+- [DAGs](docs/DAGS.md)
+- [State and data](docs/STATE.md)
+- [Production deployment](docs/PRODUCTION_DEPLOYMENT.md)
+- [Local development](docs/LOCAL_DEVELOPMENT.md)
+- [AWS and secrets](docs/AWS_SSM.md)
+- [Dashboard](docs/DASHBOARD.md)
+- [Costs](docs/COSTS.md)
 - [Privacy policy](docs/privacy.md)
 
 Each application directory contains its dependency manifest, source, and focused tests.

@@ -1,0 +1,133 @@
+# State and data
+
+PostgreSQL database `clipper_state` (schema `clipper`) holds all state and configuration. API secrets are in [SSM](AWS_SSM.md). Nothing is read from `.env` files; a missing value is an error or a column default. Airflow's metadata is a separate database, `airflow`.
+
+Files in queue folders are media and pipeline artifacts (see [PIPELINE.md](PIPELINE.md#run-folder)), not workflow state.
+
+## Access
+
+Processes connect with peer authentication as their OS user: `ubuntu` runs the workers and `airflow` the DAGs. The dashboard uses the read-only role `clipperweb`. `ubuntu` may change only an account's `status` and `platform_start_date`.
+
+`common.db.connect()` uses database `clipper_state`, or `CLIPPER_STATE_DB` if set (tests only); the standard `PG*` variables also apply.
+
+On the host:
+
+```bash
+sudo -u postgres psql -d clipper_state
+```
+
+## Code map
+
+| Module | Role |
+|---|---|
+| `common/runtime.py` | `load_runtime(account)`: account, creators, settings and secrets for one run |
+| `common/settings.py` | `load_settings()` (database) and `load_secrets()` (SSM) |
+| `airflow/clipper_state.py` | Account registry and validation, run claims and status changes |
+| `common/job.py` | Current account and run ID, used by stores and alerts |
+| `common/*_store.py` | One store per state area: queue and stage, seen, candidates, replay, credentials, reporting |
+
+## Changing configuration
+
+Changes apply to the next task that loads them. An existing day plan is not rebuilt, but slots are not started for a platform whose account name has been removed.
+
+```sql
+UPDATE clipper.account SET youtube_account_name = NULL WHERE account_id = 'ACCOUNT_ID';
+UPDATE clipper.account_creator SET lookback_hours = 48, minimum_view_count = 10000
+ WHERE account_id = 'ACCOUNT_ID' AND creator_id = 'CREATOR_ID';
+UPDATE clipper.app_settings SET alert_email_to = 'you@example.com';
+```
+
+An account row that fails validation stops the scheduler DAGs from loading, so check `airflow dags list-import-errors` after editing by hand. Store platform tokens with [set_credentials.py](PIPELINE.md#platform-credentials).
+
+## Changing the schema
+
+Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on each deploy**, so they must be idempotent. `CREATE TABLE IF NOT EXISTS` does not change an existing table: add a column with `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`.
+
+- A new account column also goes in `ACCOUNT_COLUMNS` (and a creator column in `CREATOR_COLUMNS`) in `airflow/clipper_state.py`.
+- A new setting is read automatically by `load_settings()`; use it in the app's `AppConfig.from_runtime`.
+- A new table is hidden from the dashboard until it is granted in `022_dashboard.sql`.
+
+## Accounts
+
+**`account`**: one row per account. `account_id` is an internal ID that groups an Instagram and a YouTube account; it need not match either platform name.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `instagram_account_name`, `youtube_account_name` | `text?` | Platform names, unique. Null: never publish there. |
+| `status` | `text` | `pending`, `deploying`, `active`, `paused` (account control), `disabled`, `failed` |
+| `source_youtube_from_instagram_ranked` | `boolean` | YouTube reposts top Instagram clips. See [ranked YouTube](PIPELINE.md#ranked-youtube-replay). |
+| `instagram_user_id` | `text?` | Required with `instagram_account_name` |
+| `instagram_caption_file`, `instagram_cover_image` | `text?` | Repository-relative files |
+| `caption_prefix` | `text?` | Text placed before captions |
+| `youtube_privacy_status`, `youtube_category_id` | `text` | Default `public` and `24` |
+| `timezone` | `text` | IANA timezone |
+| `instagram_start_hour`, `instagram_end_hour`, `youtube_start_hour`, `youtube_end_hour` | `smallint` | Posting windows |
+| `min_gap_minutes` | `integer` | Minimum spacing between posts |
+| `queue_dir` | `text?` | Media queue; null means `data/queue/<account_id>` |
+| `s3_key_prefix` | `text?` | S3 folder; null uses `app_settings.s3_key_prefix` |
+| `platform_start_date` | `date?` | First day of scheduling; null until activated |
+| `create_datetime_utc` | `timestamp` | Registration time, UTC |
+
+**`account_creator`**: the creators each account posts. Key: `account_id`, `creator_id`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `streamer_name`, `streamer_hashtag` | `text` | Used in captions and titles |
+| `instagram_posts_per_day` | `smallint` | Daily Instagram posts |
+| `youtube_posts_per_day` | `double precision` | Daily YouTube posts; fractions need ranked sourcing |
+| `source_hashtags` | `text[]` | TikTok hashtags searched |
+| `keyword_filter` | `text?` | Required keyword |
+| `lookback_hours`, `minimum_view_count` | `integer` | Candidate filters |
+| `download_video_files`, `authorized_download_profiles` | `boolean`, `text[]` | Download permission |
+| `require_source_kick_branding` | `boolean` | Reject clips without Kick branding |
+| `kick_branding_path` | `text?` | Overlay under `clipper-editor/overlays/kick`; null adds none |
+| `create_datetime_utc` | `timestamp` | Added time, UTC |
+
+## Host settings
+
+**`app_settings`** has a single row. Defaults are in [002_app_settings.sql](../airflow/sql/002_app_settings.sql).
+
+| Area | Columns |
+|---|---|
+| General | `environment` (`PROD` or `LOCAL`, shown in alert subjects) |
+| Sourcing | `source_attempts_per_slot`, `allow_download_bypass` |
+| AI | `gemini_model`, `watermark_model`, `kick_placement_model`, `context_model`, `gemini_timeout_seconds` |
+| Editing | `title_prefix`, `source_contrast`, `source_sharpness`, `watermark_top_y`, `watermark_bottom_y`, `watermark_opacity`, `watermark_size`, `watermark_font_file`, `watermark_font_name`, `kick_overlay_top_y`, `kick_overlay_bottom_y`, `trim_start_seconds`, `trim_end_seconds`, `audio_pitch_scale` |
+| Scheduling | `daily_report_time` (validated but currently unused) |
+| Publishing | `ready_stability_seconds`, `facebook_app_id`, `youtube_client_id`, `instagram_insights_api_version`, `media_base_url`, `r2_*`, `s3_*` |
+| Email | `alert_email_enabled`, `alert_email_smtp_host`, `alert_email_smtp_port`, `alert_email_use_tls`, `alert_email_from`, `alert_email_to`, `alert_email_timeout_seconds` |
+
+**`credential_state`**: platform tokens. Key: `account_id`; `instagram_access_token`, `instagram_token_type`, `instagram_page_id`, `instagram_token_expires_at`, `instagram_token_source`, `instagram_updated_at`, `youtube_refresh_token`, `youtube_updated_at`. Never put these in logs or documentation.
+
+## Runs and publishing
+
+| Table | Key | Contents |
+|---|---|---|
+| `clip_runs` | `run_id`; unique `(account_id, local_date, slot_key)` | `slot_at`, `kind`, `status`, `stage`, `platforms`, `creator_id`, `creator_name`, `queue_run_dir`, `error`, `execution_owner` |
+| `platform_daily_plans` | `account_id`, `platform`, `local_date` | `timezone_name`, `plan` |
+| `platform_notifications` | `account_id`, `platform`, `local_date`, `event` | `sent_at` |
+| `run_queue_state` | `account_id`, `run_dir` | Queue `phase` and `payload`, including the creator snapshot |
+| `run_stage_state` | `account_id`, `run_id`, `stage` | Stage `status` and `payload` |
+| `seen_history` | `account_id`, `clip_id` | Published clips |
+| `publish_intents` | `run_id` | Clip recorded before upload; `confirmed_at` after |
+| `publish_reconciliations` | `run_id` | Operator evidence for uncertain publishes |
+| `youtube_replay_state` | `account_id` | `plan_payload`, `history_payload` |
+| `attempted_candidates` | `account_id`, `creator_id`, `clip_id` | Clips already tried |
+| `candidate_caches` | `account_id`, `creator_id` | Search results not yet used |
+
+The candidate tables reference `account_creator`, so removing a creator removes its history.
+
+## Reports and upkeep
+
+| Table | Contents |
+|---|---|
+| `reporting_apify` | Search usage (`results` is successful pages; the name predates Litescrape) |
+| `reporting_gemini` | Gemini calls, tokens and cost |
+| `reporting_posts` | Post outcomes |
+| `reporting_tracking` | When reporting started |
+| `eod_reports` | End-of-day email delivery state |
+| `eod_top_posts` | Monthly top posts and view counts |
+| `retention_policies` | Cleanup periods, see [DAGS.md](DAGS.md#clipper_cleanup) |
+| `fixed_costs` | Daily costs not metered per call, for the [dashboard](DASHBOARD.md) |
+
+The view `ai_costs` gives CAD cost per AI call. Times and amounts stored as `text` in the reporting tables are not PostgreSQL date or numeric types.

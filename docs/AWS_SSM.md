@@ -1,6 +1,6 @@
 # AWS and secrets
 
-API secrets are in AWS Systems Manager Parameter Store (`us-east-2`) as `SecureString` parameters under `/clipper/prod/shared/`. Workers read them through the EC2 instance role when they need them. Platform tokens are per account in `clipper.credential_state`; see [State and data](state.md). Do not put secret values in database settings, repository files, DAG parameters, XCom, or logs.
+API secrets are in AWS Systems Manager Parameter Store (`us-east-2`) as `SecureString` parameters under `/clipper/prod/shared/`. Workers read them through the EC2 instance role when they need them (`load_secrets()` in `clipper-common/src/common/settings.py`, which lists the names). Platform tokens are per account in `clipper.credential_state`; see [STATE.md](STATE.md). Do not put secret values in database settings, repository files, DAG parameters, XCom, or logs.
 
 | Parameter | Used for |
 |---|---|

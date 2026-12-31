@@ -54,7 +54,7 @@ Past charges before credits (EC2 compute free):
 
 ## Litescrape (TikTok search)
 
-A search is made only when a creator's candidate cache has nothing eligible. It reads 5–7 pages, one credit each; see [Litescrape](litescrape.md). The account started with 2,500 free credits; after that it is US$0.15 per 1,000 requests, prepaid from US$10. Even 100 requests a day is about US$0.45 a month.
+A search is made only when a creator's candidate cache has nothing eligible. It reads 5–7 pages, one credit each; see [Litescrape](PIPELINE.md#litescrape). The account started with 2,500 free credits; after that it is US$0.15 per 1,000 requests, prepaid from US$10. Even 100 requests a day is about US$0.45 a month.
 
 The app records each successful page at CA$0.210315 per 1,000 (`LITESCRAPE_CAD_PER_1000` in `common/reporting.py`). Rows recorded before 2026-12-29 count results from the previous provider at their own rates, so December totals mix both.
 

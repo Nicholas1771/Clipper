@@ -24,9 +24,20 @@ A public, read-only view of the application state, served at `https://<host>/`. 
 - Values that look like tokens, keys or email addresses are replaced with `[hidden]`.
 - The service runs as its own user, cannot read `/home`, and has no network access beyond localhost. Caddy serves HTTPS on ports 80 and 443; both are CPU and memory limited so traffic cannot starve publishing.
 
+## Code
+
+| Path | Role |
+|---|---|
+| `clipper-dashboard/src/clipdashboard/server.py` | HTTP server on `127.0.0.1:8050` behind Caddy |
+| `clipper-dashboard/src/clipdashboard/data.py` | All queries |
+| `clipper-dashboard/src/clipdashboard/redact.py` | Hides secret-looking values |
+| `clipper-dashboard/src/clipdashboard/static/` | Page, script and styles |
+
+API: `/api/overview`, `/api/runs`, `/api/clips`, `/api/tables`, and `/api/table?name=&sort=&direction=&page=&q=` (100 rows a page). At most 3 queries run at once.
+
 ## Install or update
 
-On the host, after updating the checkout:
+On the host, after updating the code:
 
 ```bash
 sudo bash clipper-dashboard/install.sh <host>
