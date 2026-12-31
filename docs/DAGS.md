@@ -65,7 +65,7 @@ resolve_run -> source -> clip_has_remaining_stages -> ai -> editor -> publisher
 - Parameter `creator_id`: trigger by hand to make a one-off clip for that creator.
 - A ranked YouTube replay does everything in `source`; the later tasks are skipped.
 - `source` retries up to 10 times, one minute apart, only while the run is still unclaimed. Nothing else retries: check the platform before repeating a failed publish.
-- One run at a time, with a 2 h 10 min timeout. On failure the run is finalized (`failed`, `publish_uncertain` or `success`) once its worker has stopped.
+- One run at a time, with a 2 h 10 min timeout. On failure the run is finalized (`failed` or `publish_uncertain`) once its worker has stopped.
 
 See [pipeline stages](PIPELINE.md).
 
@@ -137,6 +137,6 @@ The address changes when the tunnel restarts. The admin password is in SSM (`air
 
 ## Debugging a run
 
-1. Find it in `clipper.clip_runs`: `status`, `stage`, `error`, `queue_run_dir`.
+1. Find it in `clipper.clip_runs`: [`stage`](PIPELINE.md#runs), `error`, `queue_run_dir`.
 2. Read the task log in the Airflow UI, or the worker unit's journal: `sudo journalctl -u 'clipper-airflow-stage-<account>-*'`.
 3. For `publish_uncertain`, check the platform and [reconcile](PIPELINE.md#uncertain-publishes) before anything else.

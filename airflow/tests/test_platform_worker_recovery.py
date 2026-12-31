@@ -19,13 +19,13 @@ class PlatformWorkerRecoveryTests(unittest.TestCase):
         inactive.assert_called_once_with("sample", "sample-run")
 
     def test_claimed_failed_and_uncertain_runs_are_not_retryable(self):
-        for status, owner in (("running", "a" * 64), ("failed", "a" * 64),
+        for stage, owner in (("source", "a" * 64), ("failed", "a" * 64),
                               ("publishing", "a" * 64), ("publish_uncertain", "a" * 64),
                               ("queued", "a" * 64)):
-            with self.subTest(status=status, owner=owner):
+            with self.subTest(stage=stage, owner=owner):
                 connection = MagicMock()
                 cursor = connection.cursor.return_value.__enter__.return_value
-                cursor.fetchone.return_value = ("sample", ["instagram"], "instagram-000", status, owner)
+                cursor.fetchone.return_value = ("sample", ["instagram"], "instagram-000", stage, owner)
                 with patch.object(clipper_state, "connect_state_db", return_value=connection), \
                      patch.object(clipper_state, "_platform_worker_units_inactive") as inactive:
                     self.assertFalse(clipper_state.source_retry_is_safe("sample-run", "sample", "instagram"))
@@ -49,7 +49,7 @@ class PlatformWorkerRecoveryTests(unittest.TestCase):
             with self.subTest(slot_key=slot_key, dag_run_id=dag_run_id):
                 connection = MagicMock()
                 cursor = connection.cursor.return_value.__enter__.return_value
-                cursor.fetchone.return_value = ("sample", slot_key, "queued", None, "planned")
+                cursor.fetchone.return_value = ("sample", slot_key, "queued", None)
                 cursor.rowcount = 1
                 with patch.object(clipper_state, "connect_state_db", return_value=connection):
                     self.assertEqual(released, clipper_state.finalize_failed_platform_run(
@@ -58,16 +58,16 @@ class PlatformWorkerRecoveryTests(unittest.TestCase):
                 updated = any(call.args[0].startswith("UPDATE") for call in cursor.execute.call_args_list)
                 self.assertEqual(released, updated)
 
-    def test_stopped_confirmed_publisher_is_finalized_as_success(self):
+    def test_stopped_publishing_run_is_finalized_as_uncertain(self):
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = ("sample", "instagram-000", "publishing", "a" * 64, "publisher_confirmed")
+        cursor.fetchone.return_value = ("sample", "instagram-000", "publishing", "a" * 64)
         cursor.rowcount = 1
         with patch.object(clipper_state, "connect_state_db", return_value=connection), \
              patch.object(clipper_state, "_platform_worker_units_inactive", return_value=True):
             self.assertTrue(clipper_state.finalize_failed_platform_run("sample-run", "a" * 64))
         update = cursor.execute.call_args_list[-1]
-        self.assertEqual("success", update.args[1][0])
+        self.assertEqual("publish_uncertain", update.args[1][0])
 
     def test_inactive_and_missing_units_are_safe(self):
         response = MagicMock(returncode=0, stdout="LoadState=not-found\nActiveState=inactive\n")

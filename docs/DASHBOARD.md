@@ -5,7 +5,7 @@ A public, read-only view of the application state, served at `https://<host>/`. 
 | Page | Shows |
 |---|---|
 | Overview | Posts and cost for today, week, month and year; upcoming posts, recent failures, accounts and candidate caches |
-| Runs | Posts by account, creator, platform and outcome |
+| Runs | Every run from `clip_runs` except slots still ahead, by account, creator, platform and outcome |
 | Costs | Cost by account, creator, AI model and task |
 | Top clips | Posts above 1,000 views, as recorded by the 11 p.m. end-of-day report |
 | State | Every state table, with sorting, search and paging |

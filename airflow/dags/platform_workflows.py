@@ -32,6 +32,7 @@ from clipper_state import (
     reset_queued_clip_run,
     source_retry_is_safe,
 )
+from common.run_store import ACTIVE_STAGES
 from clipper_pipeline_setup import (
     PLATFORMS,
     SHARED_SCHEDULER_DAG_ID,
@@ -100,10 +101,10 @@ def youtube_preparation_due(account: str, **context: Any) -> list[dict[str, obje
             if platform_is_stopped(cursor, account, "youtube"):
                 return []
             cursor.execute(
-                "SELECT slot_key, status FROM clipper.clip_runs "
-                "WHERE account_id=%s AND status IN ('queued','running','publishing') "
+                "SELECT slot_key, stage FROM clipper.clip_runs "
+                "WHERE account_id=%s AND stage = ANY(%s) "
                 "ORDER BY slot_at, run_id LIMIT 1",
-                (account,),
+                (account, list(ACTIVE_STAGES)),
             )
             active = cursor.fetchone()
             if active and (active[1] != "queued" or not active[0].startswith("youtube-")):
@@ -111,7 +112,7 @@ def youtube_preparation_due(account: str, **context: Any) -> list[dict[str, obje
             if active is None:
                 cursor.execute(
                     "SELECT 1 FROM clipper.clip_runs WHERE account_id=%s AND slot_key LIKE 'youtube-%%' "
-                    "AND status='pending' AND slot_at <= now() LIMIT 1",
+                    "AND stage='pending' AND slot_at <= now() LIMIT 1",
                     (account,),
                 )
                 if cursor.fetchone() is None:
@@ -188,9 +189,9 @@ def needs_remaining_stages(clip_run_id: str) -> bool:
     run = get_clip_run(clip_run_id)
     if run is None:
         raise ValueError("Clip run disappeared.")
-    if run["status"] in {"success", "skipped"}:
+    if run["stage"] in {"published", "skipped"}:
         return False
-    if run["status"] != "running" or run["stage"] != "ai":
+    if run["stage"] != "ai":
         raise RuntimeError("Source stage did not produce an AI-ready clip.")
     return True
 

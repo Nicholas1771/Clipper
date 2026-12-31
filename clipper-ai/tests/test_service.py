@@ -4,7 +4,6 @@ import json
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import ModuleType
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -18,57 +17,29 @@ if str(COMMON_SRC_ROOT) not in sys.path:
 
 from clipai.config import AppConfig
 from clipai.service import ClipAIService
+from common import run_store
+from common.creators import Creator
 from common.job import job
 
 
 class PostgresStateTests(unittest.TestCase):
     def setUp(self) -> None:
-        from common import run_state_store
-
-        self.stage_states = {}
+        self.runs = {}
         self.enterContext(job("sample"))
-        self.load_queue_state = patch.object(
-            run_state_store,
-            "load_queue_state",
-            return_value={
-                "phase": "sourced",
-                "creator_snapshot": {
-                    "name": "sample",
-                    "display_name": "Sample",
-                    "settings": {"STREAMER_NAME": "Sample"},
-                },
-            },
-        )
-        self.load_queue_state.start()
-        self.addCleanup(self.load_queue_state.stop)
-        self.load_stage_state = patch.object(
-            run_state_store,
-            "load_stage_state",
-            side_effect=lambda account, run_id, stage: self.stage_states.get((run_id, stage), {}),
-        )
-        self.load_stage_state.start()
-        self.addCleanup(self.load_stage_state.stop)
-        self.stage_states[("scheduler", "scheduler")] = {"platforms": ["instagram"]}
-        save_queue_state = patch.object(run_state_store, "save_queue_state")
-        save_queue_state.start()
-        self.addCleanup(save_queue_state.stop)
-        save_stage_state = patch.object(run_state_store, "save_stage_state")
-        save_stage_state.start()
-        self.addCleanup(save_stage_state.stop)
+        self.enterContext(patch.object(
+            run_store, "folder_runs", side_effect=lambda account=None: dict(self.runs),
+        ))
+        self.enterContext(patch.object(run_store, "current_run", return_value={"platforms": ["instagram"]}))
 
 
 class ClipAITests(PostgresStateTests):
-    def test_ready_items_uses_postgres_queue_state_not_stale_file(self) -> None:
+    def test_ready_items_follow_the_run_stage(self) -> None:
         with TemporaryDirectory() as temp_dir:
             queue_dir = Path(temp_dir)
             run_dir = queue_dir / "target"
             source_dir = run_dir / "source"
             source_dir.mkdir(parents=True)
             (source_dir / "manifest.json").write_text("{}", encoding="utf-8")
-            (run_dir / "queue_state.json").write_text(
-                json.dumps({"phase": "failed"}),
-                encoding="utf-8",
-            )
             service = ClipAIService(
                 AppConfig(
                     queue_dir=queue_dir,
@@ -78,13 +49,9 @@ class ClipAITests(PostgresStateTests):
                     timezone_name="UTC",
                 )
             )
-            state_store = ModuleType("common.run_state_store")
-            state_store.load_queue_state = MagicMock(return_value={"phase": "sourced"})
-
-            with patch.dict(sys.modules, {"common.run_state_store": state_store}):
-                self.assertEqual(service._ready_items(), [run_dir])
-
-            state_store.load_queue_state.assert_called_once_with("sample", "target")
+            for stage, ready in (("ai", [run_dir]), ("editor", [])):
+                self.runs["target"] = {"stage": stage}
+                self.assertEqual(ready, service._ready_items())
 
     def test_targeted_run_is_idempotent_when_ai_already_completed(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -100,9 +67,8 @@ class ClipAITests(PostgresStateTests):
                     timezone_name="UTC",
                 )
             )
-            with patch.object(service, "_ready_items", return_value=[]), \
-                 patch.object(service, "_load_state", return_value={"phase": "ai_processed"}):
-                self.assertTrue(service.process_once(run_dir=run_dir))
+            self.runs["target"] = {"stage": "editor"}
+            self.assertTrue(service.process_once(run_dir=run_dir))
 
     def test_source_branding_requires_frames_and_uses_existing_strict_detector(self):
         service = ClipAIService(AppConfig(
@@ -154,32 +120,14 @@ class ClipAITests(PostgresStateTests):
                 gemini_model="gemini-2.5-flash-lite",
                 timeout_seconds=30,
                 timezone_name="America/New_York",
+                creators=(Creator("navaeh", 1, 0, {
+                    "STREAMER_NAME": "Nevaeh", "OVERLAY_IMAGE_PATH": "clipper-editor/overlays/kick/iamnevaehakira.png",
+                }),),
             )
             service = ClipAIService(config)
-            from common import run_state_store
+            self.runs[run_dir.name] = {"run_id": "test-run", "stage": "ai", "creator_id": "navaeh"}
 
-            queue_payload = {
-                "phase": "sourced",
-                "next_stage": "ai",
-                "creator_snapshot": {
-                    "name": "navaeh",
-                    "display_name": "Nevaeh",
-                    "settings": {
-                        "STREAMER_NAME": "Nevaeh",
-                        "OVERLAY_IMAGE_PATH": "clipper-editor/overlays/kick/iamnevaehakira.png",
-                    },
-                },
-                "run_reporting": {"run_id": "test-run", "creator_id": "navaeh"},
-            }
-            scheduler_payload = {"phase": "source_consumed", "slot_index": 3, "platforms": ["instagram"]}
-            queue_writer = MagicMock()
-            scheduler_writer = MagicMock()
-
-            with patch.object(run_state_store, "load_queue_state", return_value=queue_payload), \
-                 patch.object(run_state_store, "save_queue_state", queue_writer), \
-                 patch.object(run_state_store, "load_stage_state", return_value=scheduler_payload), \
-                 patch.object(run_state_store, "save_stage_state", scheduler_writer), \
-                 patch.object(
+            with patch.object(
                 service,
                 "_analyze_visual",
                 return_value={
@@ -214,13 +162,6 @@ class ClipAITests(PostgresStateTests):
                 "First paragraph with context.\n\nSecond paragraph with context.\n\nThird paragraph with context.\n\n#yera",
                 (run_dir / "ai" / "summary.txt").read_text(encoding="utf-8"),
             )
-            final_state = queue_writer.call_args.args[3]
-            self.assertEqual("ai_processed", final_state["phase"])
-            self.assertEqual("editor", final_state["next_stage"])
-            self.assertEqual(queue_payload["creator_snapshot"], final_state["creator_snapshot"])
-            self.assertFalse((run_dir / "queue_state.json").exists())
-            self.assertEqual("ai_processed", scheduler_writer.call_args.args[4]["phase"])
-            self.assertEqual(3, scheduler_writer.call_args.args[4]["slot_index"])
 
 
 class YouTubeDescriptionTests(PostgresStateTests):
@@ -274,16 +215,17 @@ class YouTubeDescriptionTests(PostgresStateTests):
                 service = ClipAIService(AppConfig(
                     queue_dir=Path(tmp), google_api_key="k", prompts_dir=prompts,
                     gemini_model="m", timeout_seconds=30, timezone_name="America/New_York", youtube_selection_mode=mode,
+                    creators=(Creator("sample", 1, 0, {"STREAMER_NAME": "Sample"}),),
                 ))
                 run_dir = Path(tmp) / f"run_{mode}"
                 (run_dir / "source").mkdir(parents=True)
                 (run_dir / "source" / "m.json").write_text("{}", encoding="utf-8")
+                self.runs[run_dir.name] = {"run_id": mode, "stage": "ai", "creator_id": "sample"}
                 context = {"caption": "c", "transcript": "t", "context_sufficient": True, "hashtags": []}
                 with patch.object(service, "_ready_items", return_value=[run_dir]), \
                      patch.object(service, "_analyze_visual", return_value={}), \
                      patch.object(service, "_analyze_clip_context", return_value=context), \
                      patch.object(service, "_generate_summary", return_value="s"), \
-                     patch("clipai.service.read_slot_platforms", return_value=["instagram"]), \
                      patch.object(service, "_write_youtube_files", return_value="d") as write:
                     service.process_once()
                 self.assertEqual(expected, write.called, mode)
@@ -296,6 +238,7 @@ class OnScreenCaptionTests(PostgresStateTests):
             prompts_dir=APP_ROOT / "ai-prompt",
             gemini_model="m", timeout_seconds=30, timezone_name="America/New_York",
             streamer_name="N3on", youtube_selection_mode="instagram_top",
+            creators=(Creator("n3on", 1, 0, {"STREAMER_NAME": "N3on"}),),
         ))
 
     def test_existing_caption_call_extracts_text_without_an_extra_call(self):
@@ -345,6 +288,7 @@ class OnScreenCaptionTests(PostgresStateTests):
             run = root / "run"
             (run / "source").mkdir(parents=True)
             (run / "source" / "m.json").write_text(json.dumps({"text": "#n3on"}), encoding="utf-8")
+            self.runs["run"] = {"run_id": "run", "stage": "ai", "creator_id": "n3on"}
             text = "N3on meets Kai at the event"
             with patch.object(service, "_analyze_visual", return_value={
                 "has_caption": True, "caption_position": "TOP", "on_screen_caption": text,

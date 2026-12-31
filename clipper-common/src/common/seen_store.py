@@ -35,7 +35,7 @@ def load_seen_ids(account: str) -> set[str]:
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_ID,))
         cursor.execute(
             "SELECT run_id FROM clipper.clip_runs WHERE account_id = %s "
-            "AND kind = 'clip' AND status = 'publish_uncertain' LIMIT 1",
+            "AND kind = 'clip' AND stage = 'publish_uncertain' LIMIT 1",
             (account,),
         )
         if cursor.fetchone() is not None:
@@ -52,7 +52,7 @@ def begin_publish(account: str, run_id: str, owner: str, clip_id: str, queue_run
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_ID,))
         cursor.execute(
             "SELECT run_id FROM clipper.clip_runs WHERE account_id = %s "
-            "AND kind = 'clip' AND status = 'publish_uncertain' LIMIT 1",
+            "AND kind = 'clip' AND stage = 'publish_uncertain' LIMIT 1",
             (account,),
         )
         if cursor.fetchone() is not None:
@@ -64,18 +64,14 @@ def begin_publish(account: str, run_id: str, owner: str, clip_id: str, queue_run
         if cursor.fetchone() is not None:
             raise RuntimeError("The clip has already been published for this account.")
         cursor.execute(
-            "UPDATE clipper.clip_runs SET status = 'publishing', stage = 'publisher', "
+            "UPDATE clipper.clip_runs SET stage = 'publishing', clip_id = %s, "
             "queue_run_dir = %s, updated_at = now() "
             "WHERE run_id = %s AND account_id = %s AND execution_owner = %s "
-            "AND status = 'running' AND stage = 'publisher' AND kind = 'clip'",
-            (queue_run_dir, run_id, account, owner),
+            "AND stage = 'publisher' AND kind = 'clip'",
+            (clip_id, queue_run_dir, run_id, account, owner),
         )
         if cursor.rowcount != 1:
             raise RuntimeError("Run is not owned and ready to publish.")
-        cursor.execute(
-            "INSERT INTO clipper.publish_intents (run_id, account_id, clip_id) VALUES (%s, %s, %s)",
-            (run_id, account, clip_id),
-        )
 
 
 def confirm_publish(account: str, run_id: str, owner: str, clip_id: str) -> None:
@@ -85,21 +81,14 @@ def confirm_publish(account: str, run_id: str, owner: str, clip_id: str) -> None
     with _connection() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_ID,))
         cursor.execute(
-            "UPDATE clipper.publish_intents SET confirmed_at = now() "
-            "WHERE run_id = %s AND account_id = %s AND clip_id = %s AND confirmed_at IS NULL",
-            (run_id, account, clip_id),
+            "UPDATE clipper.clip_runs SET stage = 'published', published_at = now(), updated_at = now() "
+            "WHERE run_id = %s AND account_id = %s AND execution_owner = %s "
+            "AND clip_id = %s AND stage = 'publishing' AND kind = 'clip'",
+            (run_id, account, owner, clip_id),
         )
         if cursor.rowcount != 1:
-            raise RuntimeError("The publish intent does not match the confirmed clip.")
+            raise RuntimeError("Run is not owned and awaiting publish confirmation.")
         cursor.execute(
             "INSERT INTO clipper.seen_history (account_id, clip_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
             (account, clip_id),
         )
-        cursor.execute(
-            "UPDATE clipper.clip_runs SET stage = 'publisher_confirmed', updated_at = now() "
-            "WHERE run_id = %s AND account_id = %s AND execution_owner = %s "
-            "AND status = 'publishing' AND stage = 'publisher' AND kind = 'clip'",
-            (run_id, account, owner),
-        )
-        if cursor.rowcount != 1:
-            raise RuntimeError("Run is not owned and awaiting publish confirmation.")

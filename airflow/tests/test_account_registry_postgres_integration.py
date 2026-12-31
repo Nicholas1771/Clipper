@@ -22,6 +22,7 @@ import clipper_schedule_utils
 import clipper_state
 from common.job import job
 from common.runtime import load_runtime
+from common.settings import load_settings
 from test_clipper_state import valid_config
 
 
@@ -53,8 +54,14 @@ class AccountRegistryIntegrationTests(unittest.TestCase):
         self.execute("UPDATE clipper.account SET status = %s WHERE account_id = %s", (status, account_id))
 
     def configure_publishing(self):
-        self.execute("UPDATE clipper.app_settings SET facebook_app_id = 'app', youtube_client_id = 'client', "
-                     "media_base_url = 'https://example.invalid'")
+        # The airflow role can only read app_settings.
+        settings = {
+            **load_settings(), "facebook_app_id": "app", "youtube_client_id": "client",
+            "media_base_url": "https://example.invalid",
+        }
+        settings_patch = patch("common.runtime.load_settings", return_value=settings)
+        settings_patch.start()
+        self.addCleanup(settings_patch.stop)
         secrets = dict.fromkeys(
             ("facebook_app_secret", "youtube_client_secret", "google_api_key", "litescrape_api_key"), "secret")
         secrets.update(dict.fromkeys(("r2_access_key_id", "r2_secret_access_key"), ""))
@@ -107,7 +114,7 @@ class AccountRegistryIntegrationTests(unittest.TestCase):
         self.assertEqual("samplecreator", run["creator_id"])
         self.assertEqual("Sample Creator", run["creator_name"])
         self.assertEqual(["instagram"], run["platforms"])
-        self.assertEqual("queued", run["status"])
+        self.assertEqual("queued", run["stage"])
 
     def test_stop_start_and_activation_use_the_account_row(self):
         account = "dynamic" + uuid4().hex[:12]

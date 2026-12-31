@@ -1,7 +1,6 @@
 """Read-only queries behind the dashboard."""
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -17,13 +16,12 @@ PAGE_SIZE = 100
 # Stored as text but must sort as numbers.
 NUMERIC_TEXT = {"cost_usd", "fx_rate", "cad_per_1000"}
 DEFAULT_SORT = ("updated_at", "occurred_at", "attempted_at", "first_seen_at", "slot_at", "checked_at",
-                "created_at", "create_datetime_utc", "reconciled_at", "scheduled_for",
-                "local_date")
-STATUS_GROUPS = {
-    "published": "published", "success": "published",
+                "created_at", "create_datetime_utc", "reconciled_at", "local_date")
+STAGE_GROUPS = {
+    "published": "published",
     "failed": "failed", "publish_uncertain": "failed",
     "skipped": "skipped",
-    "pending": "upcoming", "queued": "upcoming", "running": "upcoming", "publishing": "upcoming",
+    **dict.fromkeys(("pending", "queued", "source", "ai", "editor", "publisher", "publishing"), "upcoming"),
 }
 
 
@@ -51,87 +49,22 @@ def hosting_days(today: date, period_start: date, cost_start: date) -> int:
     return max(0, (today - max(period_start, cost_start)).days + 1)
 
 
-def parse_time(value: Any) -> datetime | None:
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=TZ)
-
-
-def creator_names(cursor: Any) -> tuple[dict[tuple[str, str], str], dict[str, str]]:
-    """Creator per archived run folder, and the only creator of single-creator accounts."""
-    by_run = {
-        (row["account_id"], row["run_dir"]): row["name"]
-        for row in rows(cursor,
-                        "SELECT account_id, run_dir, payload->'creator_snapshot'->>'display_name' AS name "
-                        "FROM clipper.run_queue_state")
-        if row["name"]
-    }
+def runs(cursor: Any) -> list[dict[str, Any]]:
+    # Slots that are still ahead are listed under "Upcoming" on the overview.
+    result = rows(cursor,
+                  "SELECT account_id AS account, creator_name AS creator, "
+                  "COALESCE(platforms->>0, 'youtube') AS platform, stage, slot_at AS time, "
+                  "COALESCE(post_url, CASE WHEN stage = 'published' THEN clip_id ELSE error END, '') AS detail "
+                  "FROM clipper.clip_runs WHERE stage <> 'pending' OR slot_at <= now() ORDER BY slot_at DESC")
     only = {
         row["account_id"]: row["name"]
         for row in rows(cursor,
                         "SELECT account_id, min(streamer_name) AS name FROM clipper.account_creator "
                         "GROUP BY account_id HAVING count(*) = 1")
     }
-    return by_run, only
-
-
-def merge_youtube(
-    clip_runs: list[dict], history: list[dict], by_run: dict, only: dict,
-) -> list[dict[str, Any]]:
-    """One row per YouTube post: scheduler runs, enriched by replay history, plus history from before the scheduler."""
-    def creator(account: str, run_dir: str | None) -> str:
-        return by_run.get((account, (run_dir or "").rsplit("/", 1)[-1])) or only.get(account, "")
-
-    entries: dict[tuple[str, str], list[dict]] = defaultdict(list)
-    for entry in history:
-        entries[(entry["account_id"], str(entry["date"]))].append(entry)
-    result = []
-    for run in clip_runs:
-        matches = entries.get((run["account_id"], str(run["local_date"])), [])
-        entry = matches.pop(0) if matches and run["status"] != "skipped" else {}
-        result.append({
-            "account": run["account_id"], "platform": "youtube",
-            "creator": creator(run["account_id"], entry.get("run_dir")),
-            "status": "published" if run["status"] == "success" else run["status"], "time": run["slot_at"],
-            "detail": entry.get("url") or run["error"] or "",
-        })
-    for remaining in entries.values():
-        for entry in remaining:
-            result.append({
-                "account": entry["account_id"], "platform": "youtube",
-                "creator": creator(entry["account_id"], entry.get("run_dir")),
-                "status": entry["status"], "time": parse_time(entry.get("scheduled_for") or entry["date"]),
-                "detail": entry.get("url") or entry.get("error") or "",
-            })
-    return result
-
-
-def runs(cursor: Any) -> list[dict[str, Any]]:
-    result = [
-        {**row, "time": parse_time(row["time"])}
-        for row in rows(cursor,
-                        "SELECT account_id AS account, creator, platform, status, scheduled_for AS time, detail "
-                        "FROM clipper.reporting_posts")
-    ]
-    by_run, only = creator_names(cursor)
     for row in result:
         row["creator"] = row["creator"] or only.get(row["account"], "")
-    result += merge_youtube(
-        rows(cursor,
-             "SELECT account_id, local_date, slot_at, status, error FROM clipper.clip_runs "
-             "WHERE slot_key LIKE 'youtube%' ORDER BY slot_at"),
-        rows(cursor,
-             "SELECT account_id, e->>'date' AS date, e->>'status' AS status, e->>'scheduled_for' AS scheduled_for, "
-             "e->>'run_dir' AS run_dir, e->'youtube'->>'url' AS url, e->>'error' AS error "
-             "FROM clipper.youtube_replay_state, jsonb_array_elements(history_payload->'entries') e"),
-        by_run, only,
-    )
-    for row in result:
-        row["group"] = STATUS_GROUPS.get(row["status"], "other")
-    result = [row for row in result if row["time"] is not None]
-    result.sort(key=lambda row: row["time"], reverse=True)
+        row["group"] = STAGE_GROUPS.get(row["stage"], "other")
     return result
 
 
@@ -196,15 +129,16 @@ def overview(cursor: Any, now: datetime) -> dict[str, Any]:
                        "SELECT account_id AS account, creator_id AS creator, "
                        "jsonb_array_length(payload->'items') AS clips, updated_at FROM clipper.candidate_caches "
                        "ORDER BY 1, 2"),
-        "upcoming": rows(cursor,                         "SELECT account_id AS account, creator_name AS creator, platforms->>0 AS platform, "
-                         "slot_at AS time, status FROM clipper.clip_runs "
-                         "WHERE status IN ('pending', 'queued', 'running', 'publishing') AND slot_at >= %s "
-                         "ORDER BY slot_at LIMIT 12", (now - timedelta(hours=2),)),
+        "upcoming": rows(cursor,
+                         "SELECT account_id AS account, creator_name AS creator, platforms->>0 AS platform, "
+                         "slot_at AS time, stage FROM clipper.clip_runs "
+                         "WHERE stage IN ('pending', 'queued', 'source', 'ai', 'editor', 'publisher', 'publishing') "
+                         "AND slot_at >= %s ORDER BY slot_at LIMIT 12", (now - timedelta(hours=2),)),
         "problems": rows(cursor,
                          "SELECT account_id AS account, "
                          "COALESCE(platforms->>0, split_part(split_part(slot_key, '-', 1), '_', 1)) AS platform, "
-                         "slot_at AS time, status, stage, "
-                         "error FROM clipper.clip_runs WHERE status IN ('failed', 'publish_uncertain') "
+                         "slot_at AS time, stage, "
+                         "error FROM clipper.clip_runs WHERE stage IN ('failed', 'publish_uncertain') "
                          "AND slot_at >= %s ORDER BY slot_at DESC LIMIT 10", (now - timedelta(days=7),)),
     }
 

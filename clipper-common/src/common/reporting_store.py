@@ -87,40 +87,6 @@ def finish_gemini(
             raise RuntimeError("The Gemini attempt was not found for this account.")
 
 
-def record_post(
-    account: str, scheduled_for: str, platforms: list[str], status: str,
-    detail: str = "", *, creator: str = "",
-) -> None:
-    account = _account_id(account)
-    if not scheduled_for or not platforms or any(p not in {"instagram", "youtube"} for p in platforms):
-        raise ValueError("A scheduled time and valid platforms are required.")
-    with _connection() as connection, connection.cursor() as cursor:
-        for platform in platforms:
-            args = (account, scheduled_for, platform, status, detail, creator)
-            if status == "planned":
-                cursor.execute(
-                    "INSERT INTO clipper.reporting_posts "
-                    "(account_id, scheduled_for, platform, status, detail, creator) "
-                    "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
-                    args,
-                )
-            else:
-                condition = (
-                    " WHERE current_post.status NOT IN ('published', 'failed', 'skipped')"
-                    if status == "abandoned" else ""
-                )
-                cursor.execute(
-                    "INSERT INTO clipper.reporting_posts AS current_post "
-                    "(account_id, scheduled_for, platform, status, detail, creator) "
-                    "VALUES (%s, %s, %s, %s, %s, %s) "
-                    "ON CONFLICT (account_id, scheduled_for, platform) DO UPDATE "
-                    "SET status = EXCLUDED.status, detail = EXCLUDED.detail, "
-                    "creator = CASE WHEN EXCLUDED.creator <> '' THEN EXCLUDED.creator "
-                    "ELSE current_post.creator END" + condition,
-                    args,
-                )
-
-
 def usage_between(account: str, start: datetime, end: datetime) -> tuple[list[dict], list[dict]]:
     account = _account_id(account)
     start_text, end_text = _utc(start), _utc(end)
@@ -182,30 +148,3 @@ def usage_for_day(account: str, day: date, tz_name: str) -> tuple[list[dict], li
         )
         gemini = [dict(row) for row in cursor.fetchall()]
     return search, gemini
-
-
-def posts_for_day(account: str, day: date, tz_name: str) -> list[dict]:
-    account = _account_id(account)
-    tz = ZoneInfo(tz_name)
-    with _connection() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
-        cursor.execute(
-            "SELECT * FROM clipper.reporting_posts WHERE account_id = %s "
-            "ORDER BY scheduled_for, platform",
-            (account,),
-        )
-        rows = [dict(row) for row in cursor.fetchall()]
-    return [
-        row for row in rows
-        if datetime.fromisoformat(row["scheduled_for"]).astimezone(tz).date() == day
-    ]
-
-
-def slot_has_published_post(account: str, scheduled_for: str) -> bool:
-    account = _account_id(account)
-    with _connection() as connection, connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT 1 FROM clipper.reporting_posts WHERE account_id = %s AND scheduled_for = %s "
-            "AND status IN ('published', 'success') LIMIT 1",
-            (account, scheduled_for),
-        )
-        return cursor.fetchone() is not None

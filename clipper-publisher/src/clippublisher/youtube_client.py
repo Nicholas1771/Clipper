@@ -91,7 +91,7 @@ def build_title(config: AppConfig, item: QueueItem) -> str:
     text = " ".join(text.split()) or "Clip"
     if len(text) > MAX_TITLE_LENGTH:
         text = text[:MAX_TITLE_LENGTH].rsplit(" ", 1)[0].rstrip(" ,;:-") or text[:MAX_TITLE_LENGTH]
-    creator = read_creator(item.run_dir)
+    creator = read_creator(config.creators, item.run_dir)
     streamer = str(creator.get("settings", {}).get("STREAMER_HASHTAG") or getattr(config, "streamer_hashtag", "") or "").strip().lstrip("#")
     seen: set[str] = set()
     title = text

@@ -13,8 +13,8 @@ from uuid import uuid4
 import requests
 
 from common import reporting_store
-from common.job import current_account
-from common.reporting import _usage_run, read_run_reporting
+from common import run_store
+from common.job import current_account, current_job
 
 logger = logging.getLogger(__name__)
 PRICING_DATE = "2026-10-22"
@@ -96,13 +96,14 @@ def request_gemini(
     queue_dir: Path, *, model: str, stage: str, run_dir: Path | None = None, **kwargs
 ) -> requests.Response:
     """Journal before sending; interrupted, timed-out and missing-usage calls remain unknown."""
-    from common.creators import active_creator_name, read_creator
+    from common.creators import active_creator_name
 
-    run_id = _usage_run.get()
+    run_id = current_job().run_id
     creator = active_creator_name.get()
     if run_dir is not None:
-        run_id = read_run_reporting(run_dir).get("run_id") or f"clip:{run_dir.name}"
-        creator = read_creator(run_dir).get("display_name") or creator
+        run = run_store.run_for_folder(run_dir)
+        run_id = run["run_id"] if run else f"clip:{run_dir.name}"
+        creator = (run or {}).get("creator_name") or creator
     attempt_id = uuid4().hex
     account = current_account()
     reporting_store.record_gemini_pending(account, {
@@ -228,8 +229,8 @@ def gemini_publish_details(queue_dir: Path, run_dir: Path | None) -> str:
     if run_dir is None:
         return "Gemini AI cost (run): unknown (no clip attribution available)\n"
     try:
-        run_id = read_run_reporting(run_dir).get("run_id") or f"clip:{run_dir.name}"
-        usage = gemini_usage(queue_dir, run_id=run_id)
+        run = run_store.run_for_folder(run_dir)
+        usage = gemini_usage(queue_dir, run_id=run["run_id"] if run else f"clip:{run_dir.name}")
         if not usage.rows:
             return "Gemini AI cost (run): unknown (no recorded Gemini usage; tracking is not retroactive)\n"
         return usage.email_text("run")

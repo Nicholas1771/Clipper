@@ -17,6 +17,7 @@ if str(COMMON_SRC_ROOT) not in sys.path:
 
 from clipeditor.config import AppConfig
 from clipeditor.service import ClipEditorService
+from common import run_store
 from common.creators import Creator, config_for_creator, creator_payload
 from common.job import job
 from common.runtime import Runtime
@@ -62,32 +63,11 @@ class ClipEditorConfigTests(unittest.TestCase):
 
 class PostgresStateTests(unittest.TestCase):
     def setUp(self) -> None:
-        from common import run_state_store
-
+        self.runs = {}
         self.enterContext(job("sample"))
-        load_queue_state = patch.object(
-            run_state_store,
-            "load_queue_state",
-            return_value={
-                "phase": "ai_processed",
-                "creator_snapshot": {
-                    "name": "sample",
-                    "display_name": "Sample",
-                    "settings": {"STREAMER_NAME": "Sample"},
-                },
-            },
-        )
-        load_queue_state.start()
-        self.addCleanup(load_queue_state.stop)
-        save_queue_state = patch.object(run_state_store, "save_queue_state")
-        save_queue_state.start()
-        self.addCleanup(save_queue_state.stop)
-        load_stage_state = patch.object(run_state_store, "load_stage_state", return_value={})
-        load_stage_state.start()
-        self.addCleanup(load_stage_state.stop)
-        save_stage_state = patch.object(run_state_store, "save_stage_state")
-        save_stage_state.start()
-        self.addCleanup(save_stage_state.stop)
+        self.enterContext(patch.object(
+            run_store, "folder_runs", side_effect=lambda account=None: dict(self.runs),
+        ))
 
 
 class ClipEditorRenderTests(PostgresStateTests):
@@ -113,8 +93,8 @@ class ClipEditorRenderTests(PostgresStateTests):
             run = Path(tmp) / "target"
             run.mkdir()
             service = self.make_service(queue_dir=Path(tmp))
-            with patch.object(service, "_ready_items", return_value=[]), \
-                 patch("clipeditor.service._load_queue_state", return_value={"phase": "edited"}):
+            self.runs["target"] = {"stage": "publisher"}
+            with patch.object(service, "_ready_items", return_value=[]):
                 self.assertTrue(service.process_once(run_dir=run))
 
     def test_process_records_actual_original_or_region_manual_branding(self) -> None:
@@ -132,26 +112,16 @@ class ClipEditorRenderTests(PostgresStateTests):
                     "kick_overlay_y": 0.8,
                     "kick_placement_method": "protected_regions",
                 }))
-                service = self.make_service(queue_dir=Path(tmp))
                 settings = {"STREAMER_NAME": "Sample"}
                 if branded:
                     settings["OVERLAY_IMAGE_PATH"] = "clipper-editor/overlays/kick/sample.png"
-                queue_state = {
-                    "phase": "ai_processed",
-                    "creator_snapshot": {
-                        "name": "sample",
-                        "display_name": "Sample",
-                        "settings": settings,
-                    },
-                }
-                with patch("clipeditor.service._load_queue_state", return_value=queue_state), \
-                     patch("common.run_state_store.load_queue_state", return_value=queue_state), \
-                     patch.object(service, "_ready_items", return_value=[run]), \
+                service = self.make_service(queue_dir=Path(tmp), creators=(Creator("sample", 1, 0, settings),))
+                self.runs["clip"] = {"creator_id": "sample", "stage": "editor"}
+                with patch.object(service, "_ready_items", return_value=[run]), \
                      patch.object(service, "_source_video_path", return_value=run / "source.mp4"), \
                      patch.object(service, "_read_source_manifest", return_value={}), \
                      patch.object(service, "_render_edited_video", return_value=overlay_y) as render, \
-                     patch.object(service, "_write_metadata_files"), \
-                     patch.object(service, "_mark_edited"):
+                     patch.object(service, "_write_metadata_files"):
                     self.assertTrue(service.process_once())
                 branding = json.loads((run / "editor" / "branding.json").read_text())
                 self.assertEqual(mode, branding["mode"])
@@ -160,29 +130,6 @@ class ClipEditorRenderTests(PostgresStateTests):
                 if mode == "Manual":
                     self.assertEqual(overlay_y, branding["overlay_y"])
                     self.assertEqual(0.8 if method == "protected_regions" else None, branding.get("fraction"))
-
-    def test_edit_transition_preserves_creator_metadata_in_postgres(self) -> None:
-        from common import run_state_store
-
-        with TemporaryDirectory() as tmp:
-            run = Path(tmp) / "clip"
-            run.mkdir()
-            payload = {
-                "phase": "ai_processed",
-                "creator_snapshot": {"name": "sample"},
-                "run_reporting": {"run_id": "run-1"},
-            }
-            service = self.make_service()
-            with patch("clipeditor.service._save_queue_state") as save_queue_state, \
-                 patch.object(run_state_store, "load_stage_state", return_value={"creator": "Sample"}), \
-                 patch.object(run_state_store, "save_stage_state") as save_stage_state:
-                service._mark_edited(run, run / "editor" / "output.mp4", payload)
-            saved = save_queue_state.call_args.args[1]
-            self.assertEqual("edited", saved["phase"])
-            self.assertEqual(payload["creator_snapshot"], saved["creator_snapshot"])
-            self.assertEqual(payload["run_reporting"], saved["run_reporting"])
-            self.assertEqual("Sample", save_stage_state.call_args.args[4]["creator"])
-            self.assertEqual("edited", save_stage_state.call_args.args[3])
 
     def test_probe_video_info_extracts_size_and_duration(self) -> None:
         service = self.make_service()

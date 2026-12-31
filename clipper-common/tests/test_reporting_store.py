@@ -53,14 +53,6 @@ class ReportingStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timezone"):
             store.record_gemini_pending("first", attempt)
 
-    def test_post_updates_preserve_terminal_outcomes_and_creator(self):
-        store.record_post("first", self.now.isoformat(), ["instagram", "youtube"], "abandoned")
-        self.assertEqual(2, self.cursor.execute.call_count)
-        for call in self.cursor.execute.call_args_list:
-            self.assertIn("current_post.status NOT IN ('published', 'failed', 'skipped')", call.args[0])
-            self.assertIn("ELSE current_post.creator", call.args[0])
-            self.assertEqual("first", call.args[1][0])
-
     def test_gemini_update_requires_matching_account_and_attempt(self):
         self.cursor.rowcount = 0
         with self.assertRaisesRegex(RuntimeError, "not found"):

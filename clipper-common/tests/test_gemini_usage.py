@@ -1,3 +1,4 @@
+import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
@@ -13,9 +14,17 @@ from uuid import uuid4
 import requests
 
 from common.gemini_usage import estimate_cost, gemini_usage, request_gemini
-from common import reporting_store
-from common.job import job
-from common.reporting import publish_usage_details, sourcing_run
+from common import reporting_store, run_store
+from common.job import current_account, job
+from common.reporting import publish_usage_details
+
+
+@contextlib.contextmanager
+def sourcing_run():
+    """A pipeline run whose ID usage is recorded against."""
+    run_id = uuid4().hex
+    with job(current_account(), run_id=run_id):
+        yield run_id
 
 
 @unittest.skipUnless(os.environ.get("CLIPPER_TEST_DATABASE"), "Requires an isolated PostgreSQL test database")
@@ -99,11 +108,8 @@ class GeminiUsageTests(unittest.TestCase):
         with sourcing_run() as run_id:
             self.call()
             self.call(self.response(candidates=[{"finishReason": "MAX_TOKENS"}]))
-        metadata = {
-            "run_reporting": {"run_id": run_id},
-            "creator_snapshot": {"display_name": "Creator", "settings": {}},
-        }
-        with patch("common.run_state_store.load_queue_state", return_value=metadata):
+        runs = {self.run.name: {"run_id": run_id, "creator_id": "", "creator_name": "Creator"}}
+        with patch.object(run_store, "folder_runs", return_value=runs):
             self.call(run_dir=self.run)
             archived = self.queue / "Archive" / self.run.name
             archived.parent.mkdir()
@@ -113,7 +119,7 @@ class GeminiUsageTests(unittest.TestCase):
         self.assertEqual(4, len(usage.rows))
         self.assertEqual(Decimal("0.00420"), usage.cost_usd)
         self.assertEqual(0, usage.unknown_calls)
-        with patch("common.run_state_store.load_queue_state", return_value=metadata):
+        with patch.object(run_store, "folder_runs", return_value=runs):
             self.assertIn("Gemini AI calls (run): 4", publish_usage_details(self.queue, archived))
             self.assertIn("Gemini AI calls (run): 4", publish_usage_details(self.queue, archived, replay=True))
         self.assertEqual("MAX_TOKENS", usage.rows[1]["finish_reason"])

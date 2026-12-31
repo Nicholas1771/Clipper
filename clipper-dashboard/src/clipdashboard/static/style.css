@@ -43,10 +43,10 @@ tbody tr:hover { background: #1c222c; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td.long { max-width: 380px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .badge { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; border: 1px solid var(--line); color: var(--muted); }
-.badge.published, .badge.success, .badge.sent, .badge.active { color: var(--ok); border-color: #235c45; }
+.badge.published, .badge.sent, .badge.active { color: var(--ok); border-color: #235c45; }
 .badge.failed, .badge.publish_uncertain, .badge.disabled { color: var(--bad); border-color: #6b3030; }
 .badge.skipped, .badge.paused { color: var(--warn); border-color: #6b5326; }
-.badge.upcoming, .badge.pending, .badge.queued, .badge.running, .badge.publishing { color: var(--accent); border-color: #34437a; }
+.badge.pending, .badge.queued, .badge.source, .badge.ai, .badge.editor, .badge.publisher, .badge.publishing { color: var(--accent); border-color: #34437a; }
 .chart { display: flex; align-items: flex-end; gap: 3px; height: 150px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .bar { flex: 1; display: flex; flex-direction: column-reverse; height: 100%; min-width: 3px; }
 .bar span { display: block; width: 100%; }

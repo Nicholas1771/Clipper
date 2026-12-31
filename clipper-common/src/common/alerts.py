@@ -130,26 +130,26 @@ def send_email_alert(
 
 
 def send_scheduled_failure_alert(*, queue_dir: Path, stage: str, error_type: str, details: str) -> bool:
-    account = current_job().account_id
-    if not account:
+    if not current_job().account_id:
         logger.warning("Could not send the %s failure alert without an explicit account.", stage)
         return False
-    from common.run_state_store import load_stage_state
-    state = load_stage_state(account, "scheduler", "scheduler")
-    if not isinstance(state, dict) or not state.get("scheduled_for"):
-        logger.warning("Could not send the %s failure alert without scheduled slot details.", stage)
+    from common.run_store import current_run
+    try:
+        run = current_run()
+    except Exception:
+        logger.warning("Could not send the %s failure alert without scheduled slot details.", stage, exc_info=True)
         return False
 
     from common.platforms import PLATFORM_LABELS, normalize_platforms
 
-    platforms = normalize_platforms(state.get("platforms"))
+    platforms = normalize_platforms(run["platforms"])
     platform_text = ", ".join(PLATFORM_LABELS[platform] for platform in platforms)
     platform = PLATFORM_LABELS[platforms[0]] if len(platforms) == 1 else ""
-    creator = str(state.get("creator_name") or "").strip()
+    creator = str(run["creator_name"] or "").strip()
     lines = [
         "Publish Failure",
         f"Stage: {stage}",
-        f"Scheduled for: {state['scheduled_for']}",
+        f"Scheduled for: {run['slot_at'].isoformat()}",
         f"Platforms: {platform_text}",
     ]
     if creator:

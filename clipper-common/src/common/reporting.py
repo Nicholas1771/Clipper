@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import contextlib
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -10,23 +8,12 @@ from pathlib import Path
 import psycopg2
 from uuid import uuid4
 
-from common import candidate_store, reporting_store
-from common.job import current_account
+from common import candidate_store, reporting_store, run_store
+from common.job import current_account, current_job
 
 logger = logging.getLogger(__name__)
 # Litescrape charges US$0.15 per 1,000 successful requests, at 1.4021 CAD per USD.
 LITESCRAPE_CAD_PER_1000 = Decimal("0.210315")
-_usage_run: ContextVar[str | None] = ContextVar("search_usage_run", default=None)
-
-
-@contextlib.contextmanager
-def sourcing_run():
-    run_id = uuid4().hex
-    token = _usage_run.set(run_id)
-    try:
-        yield run_id
-    finally:
-        _usage_run.reset(token)
 
 
 @dataclass(frozen=True)
@@ -67,7 +54,7 @@ def record_search_usage(
     from common.creators import active_creator_name
 
     reporting_store.record_search(
-        current_account(), _usage_run.get() or uuid4().hex, now or datetime.now(timezone.utc),
+        current_account(), current_job().run_id or uuid4().hex, now or datetime.now(timezone.utc),
         requests, str(cad_per_1000), active_creator_name.get(),
     )
 
@@ -88,105 +75,6 @@ def search_usage(
         Decimal(0),
     )
     return SearchUsage(requests, unknown_calls, estimated_cost if requests else None)
-
-
-def record_post(
-    queue_dir: Path, scheduled_for: str, platforms: list[str], status: str, detail: str = "", *, creator: str = ""
-) -> bool:
-    if not scheduled_for:
-        logger.warning("Cannot record %s post status without a scheduled time in %s.", status, queue_dir)
-        return False
-    try:
-        reporting_store.record_post(current_account(), scheduled_for, platforms, status, detail, creator=creator)
-        return True
-    except psycopg2.Error:
-        # Accounting must not turn a successful external publish into a publish failure.
-        logger.exception("Could not persist %s post status in %s.", status, queue_dir)
-        return False
-
-
-def _slot_has_published_post(queue_dir: Path, scheduled_for: str) -> bool | None:
-    try:
-        return reporting_store.slot_has_published_post(current_account(), scheduled_for)
-    except psycopg2.Error:
-        logger.exception("Could not verify whether the scheduled slot published in %s.", queue_dir)
-        return None
-
-
-def record_stage_failure(queue_dir: Path, stage: str, error: Exception, *, final: bool = False) -> bool:
-    account = current_account()
-    from common.run_state_store import load_stage_state, save_stage_state
-    state = load_stage_state(account, "scheduler", "scheduler")
-    try:
-        if not state:
-            return False
-        phases = {
-            "ClipSourcer": {"scheduled", "source_failed"},
-            "ClipAI": {"scheduled", "source_consumed"},
-            "ClipEditor": {"ai_processed"},
-            "ClipPublisher": {"edited", "publishing"},
-        }
-        if not isinstance(state, dict) or state.get("phase") not in phases.get(stage, set()):
-            return False
-        scheduled_for = str(state.get("scheduled_for") or "")
-        if not scheduled_for:
-            return False
-        failure_message = str(error).strip() or "The stage raised an exception without an error message."
-        has_published_post = _slot_has_published_post(queue_dir, scheduled_for)
-        previous_failure = {
-            key: state.get(key)
-            for key in ("failure_stage", "failure_type", "failure_details")
-        }
-        if not final or not previous_failure["failure_details"]:
-            state.update({
-                "failure_stage": stage,
-                "failure_type": type(error).__name__,
-                "failure_details": failure_message,
-            })
-        save_stage_state(account, "scheduler", "scheduler", str(state.get("phase") or ""), state)
-        if not has_published_post:
-            record_post(
-                queue_dir, scheduled_for,
-                state.get("platforms") or ["instagram"], "failed", f"{stage}: {failure_message}",
-                creator=str(state.get("creator_name") or ""),
-            )
-        if final and has_published_post is None:
-            logger.warning("Withholding the %s failure alert because the slot's publish outcome is unknown.", stage)
-        if final and has_published_post is False and state.get("failure_alert_sent_for") != scheduled_for:
-            from common.alerts import send_scheduled_failure_alert
-
-            alert_stage = str(state.get("failure_stage") or stage)
-            alert_type = str(state.get("failure_type") or type(error).__name__)
-            alert_details = str(state.get("failure_details") or failure_message)
-            if failure_message != alert_details:
-                alert_details = f"{alert_details}\nScheduled publish did not complete: {failure_message}"
-            if send_scheduled_failure_alert(
-                queue_dir=queue_dir,
-                stage=alert_stage,
-                error_type=alert_type,
-                details=alert_details,
-            ):
-                state["failure_alert_sent_for"] = scheduled_for
-                save_stage_state(account, "scheduler", "scheduler", str(state.get("phase") or ""), state)
-        return True
-    except (OSError, ValueError):
-        logger.exception("Could not record %s failure in PostgreSQL stage state.", stage)
-        return False
-
-
-def posts_for_day(queue_dir: Path, day: date, tz_name: str, *, account_id: str | None = None) -> list[dict]:
-    return reporting_store.posts_for_day(account_id if account_id is not None else current_account(), day, tz_name)
-
-
-def read_run_reporting(run_dir: Path) -> dict:
-    from common.run_state_store import load_queue_state
-
-    payload = load_queue_state(current_account(), run_dir.name).get("run_reporting")
-    if payload is None:
-        return {}
-    if not isinstance(payload, dict):
-        raise ValueError(f"Invalid PostgreSQL reporting metadata for run {run_dir.name}.")
-    return payload
 
 
 def cache_remaining_text(creator_id: str, *, compact: bool = False) -> str:
@@ -212,33 +100,26 @@ def publish_usage_details(
 
 
 def _publish_usage_details(queue_dir: Path, run_dir: Path | None, *, replay: bool, compact: bool) -> str:
-    metadata = read_run_reporting(run_dir) if run_dir is not None and not replay else {}
-    creator_id = metadata.get("creator_id")
-    if not creator_id and run_dir is not None:
-        from common.creators import read_creator
-
-        try:
-            creator_id = read_creator(run_dir).get("name")
-        except (OSError, ValueError):
-            logger.exception("Could not read the creator identity for cache reporting in %s.", run_dir)
+    run = run_store.run_for_folder(run_dir) if run_dir is not None else None
+    creator_id = run["creator_id"] if run else ""
     if replay:
         usage_text = SearchUsage().email_text("run", compact=compact)
-    elif metadata.get("run_id"):
+    elif run:
         try:
-            usage_text = search_usage(queue_dir, run_id=metadata["run_id"]).email_text("run", compact=compact)
+            usage_text = search_usage(queue_dir, run_id=run["run_id"]).email_text("run", compact=compact)
         except (OSError, psycopg2.Error):
-            logger.exception("Could not read search usage for run %s.", metadata["run_id"])
+            logger.exception("Could not read search usage for run %s.", run["run_id"])
             reason = "usage journal could not be read"
             usage_text = (
                 f"Search requests: unknown ({reason})\nSearch cost: unknown ({reason})\n"
                 if compact else f"Search requests / estimated cost (run): unknown ({reason})\n"
             )
     else:
-        reason = "run predates usage tracking"
+        reason = "no run recorded for this clip"
         usage_text = (
             f"Search requests: unknown ({reason})\nSearch cost: unknown ({reason})\n"
             if compact else f"Search requests / estimated cost (run): unknown ({reason})\n"
         )
     from common.gemini_usage import gemini_publish_details
 
-    return usage_text + cache_remaining_text(creator_id or "", compact=compact) + "\nGemini AI\n" + gemini_publish_details(queue_dir, run_dir)
+    return usage_text + cache_remaining_text(creator_id, compact=compact) + "\nGemini AI\n" + gemini_publish_details(queue_dir, run_dir)

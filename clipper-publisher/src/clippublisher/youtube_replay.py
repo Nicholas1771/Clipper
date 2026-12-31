@@ -17,7 +17,7 @@ from common.replay_store import load_history, save_history, load_plan, save_plan
 
 from clippublisher.config import AppConfig
 from clippublisher.models import QueueItem
-from clippublisher.queue import _read_manifest, _ready_manifest_path, build_queue_item
+from clippublisher.queue import build_queue_item
 from clippublisher.runner import original_title
 from clippublisher.token_manager import read_access_token, resolve_publish_access_token
 from clippublisher.youtube_client import (
@@ -28,7 +28,9 @@ from clippublisher.youtube_client import (
     screen_youtube_content,
 )
 from common.alerts import send_failure_alert
+from common import run_store
 from common.creators import active_creator_name, read_creator
+from common.job import current_job
 from common.platforms import INSTAGRAM, YOUTUBE
 from common.reporting import publish_usage_details
 
@@ -67,25 +69,6 @@ class Candidate:
 def _require_aware(value: datetime, name: str) -> None:
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{name} must be a timezone-aware datetime")
-
-
-def instagram_media_id(result: Any) -> str:
-    """IG media id from a publish_state result: legacy single-IG dict or nested {"instagram": {...}}."""
-    if not isinstance(result, dict):
-        return ""
-    nested = result.get("instagram")
-    if isinstance(nested, dict):
-        return str(nested.get("id") or "").strip()
-    if "youtube" in result:
-        return ""
-    return str(result.get("id") or "").strip()
-
-
-def youtube_video_id(result: Any) -> str:
-    if not isinstance(result, dict):
-        return ""
-    nested = result.get("youtube")
-    return str(nested.get("id") or "").strip() if isinstance(nested, dict) else ""
 
 
 def fetch_instagram_views(
@@ -186,43 +169,22 @@ class YouTubeReplay:
 
     # ----- candidate discovery -------------------------------------------------
 
-    def _parse_timestamp(self, raw: Any, run_dir: Path) -> datetime | None:
-        if not raw:
-            return None
-        try:
-            value = datetime.fromisoformat(str(raw))
-        except ValueError:
-            logger.error("YouTube replay: unparseable publish timestamp %r in %s; skipping record.", raw, run_dir)
-            return None
-        if value.tzinfo is None:
-            logger.warning("YouTube replay: naive publish timestamp %r in %s; assuming %s.", raw, run_dir, self.config.timezone_name)
-            value = value.replace(tzinfo=self.tz)
-        return value.astimezone(self.tz)
-
-    def _publish_states(self) -> list[tuple[Path, dict[str, Any]]]:
+    def _published_runs(self) -> list[tuple[Path, dict[str, Any]]]:
         records: list[tuple[Path, dict[str, Any]]] = []
-        from common.run_state_store import load_stage_state
-        account = self.config.replay_profile
+        runs = run_store.folder_runs(self.config.replay_profile)
         for folder in SCAN_DIRS:
             base = self.config.queue_dir / folder
             if not base.is_dir():
                 continue
             for run_dir in sorted((path for path in base.iterdir() if path.is_dir()), key=lambda path: path.name):
-                state = load_stage_state(account, run_dir.name, "publisher")
-                if isinstance(state, dict):
-                    records.append((run_dir, state))
+                run = runs.get(run_dir.name)
+                if run and run["stage"] == "published":
+                    records.append((run_dir, run))
         return records
 
-    @staticmethod
-    def _clip_id(run_dir: Path, state: dict[str, Any], item: QueueItem | None) -> str:
-        if item is not None:
-            return item.clip_id
-        manifest_path = _ready_manifest_path(run_dir)
-        manifest = _read_manifest(manifest_path) if manifest_path is not None else {}
-        return str(manifest.get("clip_id") or state.get("clip_id") or run_dir.name)
-
     def _alert_policy_rejection(self, item: QueueItem, error: YouTubePolicyError, action: str) -> None:
-        creator = read_creator(item.run_dir).get("display_name", "")
+        run = run_store.run_for_folder(item.run_dir)
+        creator = str(run["creator_name"] or "") if run else ""
         active_creator_name.set(creator)
         summary = " ".join(str(error).split())
         if len(summary) > 500:
@@ -233,7 +195,7 @@ class YouTubeReplay:
                 error=YouTubePolicyError(summary),
                 context="YouTube clip rejected by AI policy screening (not uploaded)",
                 clip_id=item.clip_id,
-                details=f"Creator: {creator or 'unknown (legacy item)'}\nAuthor: @{item.author_handle}\n{action}\n",
+                details=f"Creator: {creator or 'unknown'}\nAuthor: @{item.author_handle}\n{action}\n",
                 title=original_title(item.manifest_path, item.caption),
                 subject=f"Rejected - {item.clip_id}",
                 platform="YouTube",
@@ -248,34 +210,26 @@ class YouTubeReplay:
             source_dates = {source_dates}
         excluded: list[dict[str, Any]] = []
         on_youtube = {str(entry.get("clip_id")) for entry in history if entry.get("clip_id")}
-        found: list[tuple[Candidate, QueueItem | None, dict[str, Any]]] = []
-        for run_dir, state in self._publish_states():
-            if state.get("phase") != "published" or state.get("status") not in {"success", "partial"}:
+        found: list[tuple[Candidate, QueueItem | None]] = []
+        creators = {creator.name for creator in self.config.creators if creator.youtube_posts_per_day > 0}
+        for run_dir, run in self._published_runs():
+            if self.config.creators and run["creator_id"] not in creators:
                 continue
-            if self.config.creators:
-                try:
-                    creator = read_creator(run_dir).get("name")
-                except RuntimeError as error:
-                    # One incomplete run must not block the whole day's plan.
-                    logger.error("YouTube replay: skipping %s: %s", run_dir.name, error)
-                    continue
-                if not any(c.name == creator and c.youtube_posts_per_day > 0 for c in self.config.creators):
-                    continue
             item = build_queue_item(run_dir, use_ai_summary=True)
-            clip_id = self._clip_id(run_dir, state, item)
-            if youtube_video_id(state.get("result")):
+            clip_id = str(run["clip_id"] or (item.clip_id if item else run_dir.name))
+            if YOUTUBE in run["platforms"]:
                 on_youtube.add(clip_id)
-            media_id = instagram_media_id(state.get("result"))
-            if not media_id:
+            media_id = str(run["media_id"] or "") if INSTAGRAM in run["platforms"] else ""
+            published_at = run["published_at"]
+            if not media_id or published_at is None:
                 continue
-            per_platform = state.get("published_at") if isinstance(state.get("published_at"), dict) else {}
-            published_at = self._parse_timestamp(per_platform.get("instagram") or state.get("updated_at"), run_dir)
-            if published_at is None or published_at.date() not in source_dates:
+            published_at = published_at.astimezone(self.tz)
+            if published_at.date() not in source_dates:
                 continue
-            found.append((Candidate(clip_id, media_id, run_dir, published_at), item, state))
+            found.append((Candidate(clip_id, media_id, run_dir, published_at), item))
 
         ready: list[tuple[Candidate, QueueItem]] = []
-        for candidate, item, _ in found:
+        for candidate, item in found:
             reason = ""
             if candidate.clip_id in on_youtube:
                 reason = "already_on_youtube"
@@ -471,7 +425,7 @@ class YouTubeReplay:
                         "instagram_published_at": candidate.published_at.isoformat(),
                     }
                     if self.config.creators:
-                        creator = read_creator(candidate.run_dir)
+                        creator = read_creator(self.config.creators, candidate.run_dir)
                         row["creator"] = creator["name"]
                         row["creator_name"] = creator["display_name"]
                     current = best.get(candidate.clip_id)
@@ -607,7 +561,7 @@ class YouTubeReplay:
         now: datetime,
         *,
         scheduled_slot: datetime | None = None,
-        on_upload_started: Callable[[], None] | None = None,
+        on_upload_started: Callable[[str], None] | None = None,
         on_upload_confirmed: Callable[[], None] | None = None,
     ) -> bool:
         """Upload one due planned clip, optionally restricted to a scheduler slot."""
@@ -784,7 +738,8 @@ class YouTubeReplay:
                 raise RuntimeError("YouTube is not configured (credentials or token file missing)")
             callbacks = {}
             if on_upload_started is not None:
-                callbacks["on_upload_started"] = on_upload_started
+                clip_id = entry["clip_id"]
+                callbacks["on_upload_started"] = lambda: on_upload_started(clip_id)
             if on_upload_confirmed is not None:
                 callbacks["on_upload_confirmed"] = on_upload_confirmed
             result = publish_to_youtube(self.config, item, approval=approval, **callbacks)
@@ -814,6 +769,11 @@ class YouTubeReplay:
             return False
 
         published_at = datetime.now(self.tz).isoformat()
+        if current_job().run_id:
+            run_store.save_post(
+                current_job().run_id, str(result["id"]), str(result.get("url") or ""), datetime.now(self.tz),
+                creator_id=entry.get("creator"), creator_name=entry.get("creator_name"),
+            )
         self._upsert_history({**record, "status": PUBLISHED, "attempted_at": entry["attempted_at"], "published_at": published_at, "youtube": result})
         entry["status"] = PUBLISHED
         entry["published_at"] = published_at

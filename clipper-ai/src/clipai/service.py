@@ -14,9 +14,9 @@ from zoneinfo import ZoneInfo
 import requests
 from imageio_ffmpeg import get_ffmpeg_exe
 
+from common import run_store
 from common.gemini_usage import request_gemini
-from common.job import current_account
-from common.platforms import YOUTUBE, read_slot_platforms
+from common.platforms import YOUTUBE
 from common.creators import config_for_run
 from clipai.config import AppConfig
 from clipai import kick_placement
@@ -89,12 +89,12 @@ class ClipAIService:
     def _ready_items(self) -> list[Path]:
         if not self.config.queue_dir.exists():
             return []
+        runs = run_store.folder_runs()
         items: list[Path] = []
         for child in sorted(self.config.queue_dir.iterdir(), key=lambda path: (path.stat().st_mtime, path.name), reverse=True):
             if not child.is_dir() or child.name in {"processing", "Archive", "Test", "source"}:
                 continue
-            state = self._load_state(child)
-            if state.get("phase") not in {"sourced", "source_ready"}:
+            if runs.get(child.name, {}).get("stage") != "ai":
                 continue
             if self._manifest_path(child) is None:
                 continue
@@ -791,55 +791,18 @@ class ClipAIService:
         self._youtube_title_path(run_dir).write_text(self._youtube_title(clip_context["caption"]), encoding="utf-8")
         return description
 
-    def _load_state(self, run_dir: Path) -> dict[str, Any]:
-        from common.run_state_store import load_queue_state
-
-        return load_queue_state(current_account(), run_dir.name)
-
-    def _has_pending_source_stage(self) -> bool:
-        if not self.config.queue_dir.exists():
-            return False
-        for child in sorted(self.config.queue_dir.iterdir(), key=lambda path: (path.stat().st_mtime, path.name), reverse=True):
-            if not child.is_dir() or child.name in {"processing", "Archive", "Test", "source"}:
-                continue
-            state = self._load_state(child)
-            if not isinstance(state, dict):
-                continue
-            if state.get("phase") in {"sourced", "source_ready", "source_consumed"}:
-                return True
-        return False
-
-    def _mark_scheduler_ai_processed(self) -> None:
-        from common.run_state_store import load_stage_state, save_stage_state
-        account = current_account()
-        state = load_stage_state(account, "scheduler", "scheduler")
-        if not isinstance(state, dict) or state.get("phase") not in {"scheduled", "source_consumed"}:
-            return
-        state.update(
-            {
-                "phase": "ai_processed",
-                "next_stage": "editor",
-                "updated_at": datetime.now(self._tz).isoformat(),
-            }
-        )
-        save_stage_state(account, "scheduler", "scheduler", "ai_processed", state)
-
     def process_once(self, run_dir: Path | None = None) -> bool:
         ready_items = self._ready_items()
         if run_dir is not None:
             target = run_dir.resolve()
             ready_items = [item for item in ready_items if item.resolve() == target]
             if not ready_items:
-                state = self._load_state(target)
-                if state.get("phase") == "ai_processed":
+                if (run_store.run_for_folder(target) or {}).get("stage") in {"editor", "publisher"}:
                     return True
                 raise RuntimeError(f"ClipAI cannot process the requested sourced run: {run_dir}.")
         for run_dir in ready_items:
             self._usage_run_dir = run_dir
             self.config = config_for_run(self._base_config, run_dir)
-            state = self._load_state(run_dir)
-            if state.get("phase") == "ai_processed":
-                continue
             manifest_path = self._manifest_path(run_dir)
             if manifest_path is None:
                 continue
@@ -863,7 +826,7 @@ class ClipAIService:
             )
             hashtags = clip_context["hashtags"]
             (ai_dir / "transcript.txt").write_text(clip_context["transcript"], encoding="utf-8")
-            platforms = read_slot_platforms(self.config.queue_dir)
+            platforms = run_store.current_run()["platforms"]
             # In instagram_top mode any Instagram post may be replayed to YouTube the next day.
             needs_youtube = YOUTUBE in platforms or self.config.youtube_selection_mode == "instagram_top"
             youtube_description = (
@@ -891,22 +854,6 @@ class ClipAIService:
             self._summary_path(run_dir).write_text(
                 f"{summary}\n\n{hashtag_line}" if hashtag_line else summary, encoding="utf-8"
             )
-            state_payload = {
-                **state,
-                "phase": "ai_processed",
-                "next_stage": "editor",
-                "ready_for_next": "editor",
-                "has_kick_overlay": has_kick_overlay,
-                "has_caption": has_caption,
-                "caption_position": caption_position,
-                "has_source_watermark": has_source_watermark,
-                "ai_summary_file": "ai/summary.txt",
-                "updated_at": datetime.now(self._tz).isoformat(),
-            }
-            from common.run_state_store import save_queue_state
-
-            save_queue_state(current_account(), run_dir.name, "ai_processed", state_payload)
-            self._mark_scheduler_ai_processed()
             logger.info(
                 "ClipAI processed %s: kick_overlay=%s, has_caption=%s, caption_position=%s, source_watermark=%s, context_sufficient=%s",
                 run_dir.name,
@@ -917,6 +864,4 @@ class ClipAIService:
                 context_sufficient,
             )
             return True
-        if self._has_pending_source_stage():
-            logger.info("ClipAI is waiting for a sourced queue item to reach the AI stage.")
         return False

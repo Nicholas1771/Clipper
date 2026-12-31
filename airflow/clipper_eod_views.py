@@ -12,7 +12,6 @@ from clippublisher.youtube_replay import (
     TransientInsightsError,
     UnavailableInsightsError,
     fetch_instagram_views,
-    instagram_media_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,36 +34,19 @@ class Post:
         return self.account, self.platform, self.media_id
 
 
-def _published_at(raw: object, account: str, clip_id: str) -> datetime | None:
-    try:
-        value = datetime.fromisoformat(str(raw))
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("missing timezone")
-        return value
-    except ValueError:
-        logger.warning("Invalid publish timestamp for %s/%s; post cannot be included.", account, clip_id)
-        return None
-
-
-def discover_posts(stage_rows: list, cutoff: datetime) -> dict[tuple[str, str, str], Post]:
+def discover_posts(published: list, cutoff: datetime) -> dict[tuple[str, str, str], Post]:
     local = cutoff.astimezone(REPORT_TZ)
     month_start = datetime.combine(local.date().replace(day=1), time.min, REPORT_TZ)
     lookback = cutoff.astimezone(timezone.utc) - timedelta(days=3)
     earliest = max(month_start.astimezone(timezone.utc), lookback)
     found: dict[tuple[str, str, str], Post] = {}
 
-    for account, run_id, payload, clip_id, creator in stage_rows:
-        if not isinstance(payload, dict) or payload.get("phase") != "published":
+    for account, run_id, media_id, clip_id, creator, published_at in published:
+        if not media_id or published_at is None:
             continue
-        media_id = instagram_media_id(payload.get("result"))
-        if not media_id:
+        if not earliest <= published_at.astimezone(timezone.utc) <= cutoff.astimezone(timezone.utc):
             continue
-        times = payload.get("published_at")
-        times = times if isinstance(times, dict) else {}
-        published = _published_at(times.get("instagram") or payload.get("updated_at"), account, clip_id or run_id)
-        if published is None or not earliest <= published.astimezone(timezone.utc) <= cutoff.astimezone(timezone.utc):
-            continue
-        post = Post(account, "instagram", media_id, clip_id or run_id, creator or "", published)
+        post = Post(account, "instagram", media_id, clip_id or run_id, creator or "", published_at)
         found[post.key] = post
     return found
 
@@ -75,18 +57,12 @@ def load_posts(accounts: list[str], cutoff: datetime) -> tuple[dict[tuple[str, s
     try:
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT s.account_id, s.run_id, s.payload, r.clip_id, r.creator_name "
-                "FROM clipper.run_stage_state s LEFT JOIN LATERAL ("
-                " SELECT p.clip_id, cr.creator_name FROM clipper.clip_runs cr "
-                " LEFT JOIN clipper.publish_intents p ON p.run_id = cr.run_id "
-                " WHERE cr.account_id = s.account_id AND (cr.queue_run_dir = s.run_id "
-                " OR right(cr.queue_run_dir, length(s.run_id) + 1) = '/' || s.run_id) "
-                " ORDER BY cr.updated_at DESC LIMIT 1"
-                ") r ON true WHERE s.account_id = ANY(%s) AND s.stage = 'publisher' "
-                "AND s.status IN ('success', 'partial') AND s.updated_at >= %s",
+                "SELECT account_id, run_id, media_id, clip_id, creator_name, published_at FROM clipper.clip_runs "
+                "WHERE account_id = ANY(%s) AND stage = 'published' AND platforms = '[\"instagram\"]'::jsonb "
+                "AND published_at >= %s",
                 (accounts, datetime.combine(month_start, time.min, REPORT_TZ)),
             )
-            stage_rows = cursor.fetchall()
+            published = cursor.fetchall()
             cursor.execute(
                 "SELECT account_id, platform, media_id, clip_id, creator_name, published_at, views, checked_at "
                 "FROM clipper.eod_top_posts WHERE report_month = %s AND account_id = ANY(%s) AND platform = 'instagram'",
@@ -100,7 +76,7 @@ def load_posts(accounts: list[str], cutoff: datetime) -> tuple[dict[tuple[str, s
             tokens = {account: (token or "").strip() for account, token in cursor.fetchall()}
     finally:
         connection.close()
-    posts = discover_posts(stage_rows, cutoff)
+    posts = discover_posts(published, cutoff)
     for post in tracked:
         posts[post.key] = post
     return posts, tokens

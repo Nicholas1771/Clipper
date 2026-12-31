@@ -41,20 +41,6 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(3, data.hosting_days(date(2026, 12, 30), date(2026, 12, 28), date(2026, 10, 10)))
         self.assertEqual(2, data.hosting_days(date(2026, 12, 30), date(2026, 1, 1), date(2026, 12, 29)))
 
-    def test_youtube_runs_and_replay_history_are_not_double_counted(self):
-        runs = [{"account_id": "a", "local_date": date(2026, 12, 30), "slot_at": "today", "status": "success", "error": None}]
-        history = [
-            {"account_id": "a", "date": "2026-12-30", "status": "published", "scheduled_for": None,
-             "run_dir": "Archive/r1", "url": "https://youtube.com/shorts/x", "error": None},
-            {"account_id": "a", "date": "2026-12-20", "status": "published", "scheduled_for": "2026-12-20T10:00:00-05:00",
-             "run_dir": "Archive/r0", "url": None, "error": None},
-        ]
-        result = data.merge_youtube(runs, history, {("a", "r1"): "One"}, {"a": "Only"})
-        self.assertEqual(
-            [("published", "One", "https://youtube.com/shorts/x"), ("published", "Only", "")],
-            [(row["status"], row["creator"], row["detail"]) for row in result],
-        )
-
     def test_table_view_rejects_unlisted_tables_and_columns(self):
         cursor = MagicMock()
         with patch.object(data, "readable_tables", return_value=["clip_runs"]):

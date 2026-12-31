@@ -28,16 +28,6 @@ CREATE TABLE IF NOT EXISTS clipper.reporting_gemini (
     PRIMARY KEY (account_id, id)
 );
 
-CREATE TABLE IF NOT EXISTS clipper.reporting_posts (
-    account_id text NOT NULL,
-    scheduled_for text NOT NULL,
-    platform text NOT NULL,
-    status text NOT NULL,
-    detail text NOT NULL,
-    creator text NOT NULL,
-    PRIMARY KEY (account_id, scheduled_for, platform)
-);
-
 CREATE INDEX IF NOT EXISTS reporting_apify_time_idx
     ON clipper.reporting_apify (account_id, occurred_at);
 CREATE INDEX IF NOT EXISTS reporting_gemini_time_idx
@@ -47,5 +37,4 @@ CREATE INDEX IF NOT EXISTS reporting_apify_run_idx
 CREATE INDEX IF NOT EXISTS reporting_gemini_run_idx
     ON clipper.reporting_gemini (account_id, run_id);
 
-GRANT SELECT, INSERT, UPDATE ON clipper.reporting_apify, clipper.reporting_gemini,
-    clipper.reporting_posts TO airflow, ubuntu;
+GRANT SELECT, INSERT, UPDATE ON clipper.reporting_apify, clipper.reporting_gemini TO airflow, ubuntu;

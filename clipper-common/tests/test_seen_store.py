@@ -20,15 +20,15 @@ class SeenStoreTests(unittest.TestCase):
         self.cursor.fetchall.return_value = [("one",), ("two",)]
         self.assertEqual({"one", "two"}, seen_store.load_seen_ids("sample"))
 
-    def test_confirm_requires_owner_and_matching_intent(self):
+    def test_confirm_requires_the_owned_publishing_run(self):
         self.cursor.rowcount = 0
-        with self.assertRaisesRegex(RuntimeError, "intent"):
+        with self.assertRaisesRegex(RuntimeError, "confirmation"):
             seen_store.confirm_publish("sample", "run", "a" * 64, "clip")
         self.assertFalse(any("INSERT INTO" in call.args[0] for call in self.cursor.execute.call_args_list))
         with self.assertRaisesRegex(ValueError, "owner"):
             seen_store.confirm_publish("sample", "run", "invalid", "clip")
 
-    def test_begin_persists_intent_only_after_owned_run_is_claimed(self):
+    def test_begin_refuses_a_run_that_is_not_owned_and_ready(self):
         self.cursor.fetchone.side_effect = [None, None]
         self.cursor.rowcount = 0
         with self.assertRaisesRegex(RuntimeError, "owned"):

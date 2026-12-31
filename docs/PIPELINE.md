@@ -19,16 +19,28 @@ Each stage runs as its own process: `clipper_staged_pipeline.py <account> <platf
 
 ## Runs
 
-A run is a row in `clipper.clip_runs`.
+A run is one row in `clipper.clip_runs`, from the planned slot to the post. It is the only run state: no other table or file records where a run is.
 
-- Run ID: `<account>-<YYYYMMDD>-<platform>-NNN`, or `<account>-<YYYYMMDD>-platform-adhoc-<hex>` for a manual run.
+- Run ID: `<account>-<YYYYMMDD>-<platform>-NNN`, or `<account>-<YYYYMMDD>-platform-adhoc-<hex>` for a manual run. Imported older posts start with `history-`.
 - `kind`: `clip`, or `youtube_replay` (ranked YouTube).
-- `status`: `pending` → `queued` → `running` → `publishing` → `success`, `failed`, `skipped` or `publish_uncertain`.
-- `stage`: `planned`, `source`, `ai`, `editor`, `publisher`, `publisher_confirmed`, `complete`.
+- `stage`: where the run is.
 
-The `source` stage claims a `queued` run by writing `execution_owner`, a hash of the Airflow DAG and run IDs. Every later stage must present the same owner. A claim fails if the account is stopped, has no name for the platform, or already has a `running` or `publishing` run.
+| `stage` | Meaning |
+|---|---|
+| `pending` | Planned, waiting for its slot |
+| `queued` | Dispatched to Airflow |
+| `source`, `ai`, `editor`, `publisher` | The pipeline task that is working or runs next |
+| `publishing` | Upload started |
+| `published`, `skipped`, `failed` | Finished |
+| `publish_uncertain` | The upload may or may not have posted; see [uncertain publishes](#uncertain-publishes) |
 
-On an error, the run becomes `success` if the upload was already confirmed, `publish_uncertain` if it failed while publishing, and `failed` otherwise.
+The values and the queries shared by the apps are in `common/run_store.py`. Only the pipeline moves a run on: the apps read `stage` to find their work, and `common/seen_store.py` sets `publishing` and `published` around the upload.
+
+The `source` stage claims a `queued` run by writing `execution_owner`, a hash of the Airflow DAG and run IDs. Every later stage must present the same owner. A claim fails if the account is stopped, has no name for the platform, or already has a claimed run.
+
+On an error, the run becomes `publish_uncertain` if it was `publishing`, and `failed` otherwise. A run that is already `published` stays so and keeps the message in `error`.
+
+Sourcing sets `queue_run_dir` (the run folder), publishing sets `clip_id`, `published_at`, `media_id` and `post_url`, and search and AI usage are recorded under `run_id`.
 
 ## Run folder
 
@@ -45,7 +57,7 @@ Media lives in the account's queue: `account.queue_dir`, or `data/queue/<account
   Archive/    published runs; failed publishes end in _failed
 ```
 
-The queue phase is in `clipper.run_queue_state`: `sourced` → `ai_processed` → `edited` → `published`. Stage results are in `clipper.run_stage_state`.
+A folder is matched to its run by name, so archiving it does not break the link.
 
 ## Scheduling
 
@@ -63,7 +75,7 @@ Each account gets one plan per platform per local day (`clipper.platform_daily_p
 
 Every minute, for each account and platform:
 
-1. Close runs left `running` or `publishing` for more than 2.5 hours (`STALE_RUN_AGE`) once their worker has stopped.
+1. Close runs claimed by a pipeline for more than 2.5 hours (`STALE_RUN_AGE`) once their worker has stopped.
 2. Skip pending slots more than 45 minutes old (`SLOT_GRACE`).
 3. If the account already has an active run, do nothing, except re-send a `queued` run of this platform.
 4. Otherwise queue the oldest due slot.
@@ -152,7 +164,7 @@ Output is H.264 (`libx264`, medium, CRF 23, `yuv420p`) with AAC and `+faststart`
 
 ## Publishing
 
-The publisher takes the run's folder once it is `edited` and its video and manifest have not changed for `ready_stability_seconds`. Claiming sets the queue phase to `published` so it cannot be picked twice. A publish is attempted **once**: success moves the folder to `Archive/`, and failure moves it to `Archive/<run>_failed`. An invalid Instagram token releases the claim back to `edited`.
+The publisher takes the run's folder while the run is at `publisher` and its video and manifest have not changed for `ready_stability_seconds`. A publish is attempted **once**: moving the run to `publishing` is what starts the upload, so it cannot start twice. Success moves the folder to `Archive/`, and failure moves it to `Archive/<run>_failed`. An invalid Instagram token fails the run and leaves the folder in the queue.
 
 ### Instagram (Meta Graph v20.0)
 
@@ -171,7 +183,7 @@ The title is the AI YouTube description (or the first paragraph of the caption) 
 
 ### Uncertain publishes
 
-Before an upload, the run becomes `publishing` and a row is written to `publish_intents`. After confirmation, the intent is marked confirmed and the clip added to `seen_history`. If the outcome is unknown, the run is `publish_uncertain`: it is never retried, and the account cannot source until you check the platform and reconcile. Pause the account, confirm the worker stopped, then on the host as `ubuntu`:
+Before an upload, the run becomes `publishing` with its `clip_id`. After confirmation it becomes `published` and the clip is added to `seen_history`. If the outcome is unknown, the run is `publish_uncertain`: it is never retried, and the account cannot source until you check the platform and reconcile. Pause the account, confirm the worker stopped, then on the host as `ubuntu`:
 
 ```bash
 /home/ubuntu/venv/bin/python airflow/reconcile_publish.py --account ACCOUNT --run-id RUN_ID --clip-id CLIP_ID \
@@ -185,7 +197,7 @@ Use `--outcome not_published` if it did not post. Then start the account again w
 With `source_youtube_from_instagram_ranked` and both account names, YouTube reposts the best Instagram clips instead of sourcing new ones. Without an Instagram name, YouTube sources like Instagram and fractional quotas round up.
 
 - **Slots:** `floor(youtube_posts_per_day)`, plus one with probability equal to the fraction.
-- **Window:** published Instagram runs in `Archive/`, from the last successful replay date through yesterday (yesterday only if there is none). Already replayed clips are excluded.
+- **Window:** published Instagram runs with a folder in `Archive/`, from the last successful replay date through yesterday (yesterday only if there is none). Already replayed clips are excluded.
 - **Ranking:** Instagram Insights views (`instagram_insights_api_version`, v23.0 or newer), highest first; ties by publish time, clip ID and media ID.
 - **Creators:** each gets up to `ceil(youtube_posts_per_day)` clips. The chosen clips are shuffled into slots.
 - **Screening:** a clip that fails the policy screen is replaced by the next ranked one.

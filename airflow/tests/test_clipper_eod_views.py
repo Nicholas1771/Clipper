@@ -23,26 +23,13 @@ class TopPostsTests(unittest.TestCase):
         settings.start()
         self.addCleanup(settings.stop)
 
-    def test_discovery_ignores_youtube_and_resets_at_month_boundary(self):
+    def test_discovery_skips_unpublishable_rows_and_resets_at_month_boundary(self):
         cutoff = dt("2026-02-02T23:00:00-05:00")
         rows = [
-            ("a", "recent", {
-                "phase": "published",
-                "result": {"instagram": {"id": "ig"}, "youtube": {"id": "yt"}},
-                "published_at": {"instagram": "2026-02-01T10:00:00-05:00", "youtube": "2026-02-02T09:00:00-05:00"},
-            }, "clip", "Creator"),
-            ("a", "old", {
-                "phase": "published", "result": {"id": "old-ig"},
-                "published_at": {"instagram": "2026-01-31T23:30:00-05:00"},
-            }, "old", ""),
-            ("a", "future", {
-                "phase": "published", "result": {"id": "future-ig"},
-                "published_at": {"instagram": "2026-02-03T00:00:00-05:00"},
-            }, "future", ""),
-            ("a", "youtube-only", {
-                "phase": "published", "result": {"youtube": {"id": "youtube-only"}},
-                "published_at": {"youtube": "2026-02-02T10:00:00-05:00"},
-            }, "youtube-only", ""),
+            ("a", "recent", "ig", "clip", "Creator", dt("2026-02-01T10:00:00-05:00")),
+            ("a", "old", "old-ig", "old", "", dt("2026-01-31T23:30:00-05:00")),
+            ("a", "future", "future-ig", "future", "", dt("2026-02-03T00:00:00-05:00")),
+            ("a", "no-media", None, "no-media", "", dt("2026-02-02T10:00:00-05:00")),
         ]
         found = views.discover_posts(rows, cutoff)
         self.assertEqual({("a", "instagram", "ig")}, set(found))
@@ -52,8 +39,7 @@ class TopPostsTests(unittest.TestCase):
         rows = []
         for name, hours in (("inside", 72), ("outside", 73)):
             when = cutoff.astimezone(timezone.utc) - timedelta(hours=hours)
-            rows.append(("a", name, {"phase": "published", "result": {"id": name},
-                                     "published_at": {"instagram": when.isoformat()}}, name, ""))
+            rows.append(("a", name, name, name, "", when))
         found = views.discover_posts(rows, cutoff)
         self.assertEqual({("a", "instagram", "inside")}, set(found))
 

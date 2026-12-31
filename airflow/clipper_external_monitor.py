@@ -45,8 +45,8 @@ def state_counts() -> tuple[int, int]:
         with connection.cursor() as cursor:
             cursor.execute(
                 "SELECT "
-                "count(*) FILTER (WHERE status='publish_uncertain'), "
-                "count(*) FILTER (WHERE status='skipped' "
+                "count(*) FILTER (WHERE stage='publish_uncertain'), "
+                "count(*) FILTER (WHERE stage='skipped' "
                 "AND error IN ('Slot expired before Airflow could start it.', "
                 "'Slot expired before processing began.') "
                 "AND (slot_key LIKE 'instagram-%' OR slot_key LIKE 'youtube-%' "

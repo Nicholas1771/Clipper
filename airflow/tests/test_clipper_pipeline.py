@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import patch
 from unittest.mock import MagicMock
 
@@ -31,35 +31,28 @@ class PlatformStateTests(unittest.TestCase):
         with (
             patch("clippublisher.config.AppConfig.from_runtime", return_value=MagicMock()),
             patch("clippublisher.media_storage.validate_instagram_media", side_effect=ValueError("media setup")),
-            patch.object(clipper_pipeline, "_initialize_platform_state") as initialize,
+            patch("clipsourcer.service.ClipSourcerService") as sourcer,
         ):
             with self.assertRaisesRegex(ValueError, "media setup"):
                 clipper_pipeline._source_clip(run, runtime())
-        initialize.assert_not_called()
+        sourcer.assert_not_called()
 
-    def test_marker_records_the_slot_and_returns_the_account_queue(self) -> None:
+    def test_sourced_clip_moves_the_run_to_ai(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            queue_dir = Path(temporary)
-            run = {
-                "run_id": "sample-20261227-clip-000",
-                "account_id": "sample",
-                "slot_at": datetime.fromisoformat("2026-12-27T20:13:00-05:00"),
-                "creator_id": "creator",
-                "creator_name": "Creator",
-                "platforms": ["instagram"],
-            }
-            state_store = ModuleType("common.run_state_store")
-            state_store.save_stage_state = MagicMock()
-            with patch.dict(sys.modules, {"common.run_state_store": state_store}):
-                result = clipper_pipeline._initialize_platform_state(run, runtime(queue_dir))
-
-        self.assertEqual(result, queue_dir)
-        account, run_id, stage, status, marker = state_store.save_stage_state.call_args.args
-        self.assertEqual((account, run_id, stage, status), ("sample", "scheduler", "scheduler", "scheduled"))
-        self.assertEqual(marker["airflow_run_id"], run["run_id"])
-        self.assertEqual(marker["airflow_account_id"], "sample")
-        self.assertEqual(marker["creator"], "creator")
-        self.assertEqual(marker["next_stage"], "source")
+            queue_dir = Path(temporary).resolve()
+            manifest = queue_dir / "item" / "source" / "clip.json"
+            sourcer = MagicMock()
+            sourcer.return_value.run_once.return_value = SimpleNamespace(
+                status="sourced", result=SimpleNamespace(manifest_path=manifest),
+            )
+            with patch("clipsourcer.config.AppConfig.from_runtime"), \
+                 patch("clipsourcer.service.ClipSourcerService", sourcer), \
+                 patch.object(clipper_pipeline, "update_clip_run") as update:
+                result = clipper_pipeline._source_clip(
+                    {"platforms": ["youtube"], "run_id": "sample"}, runtime(queue_dir),
+                )
+        self.assertEqual(queue_dir / "item", result)
+        update.assert_called_once_with("sample", stage="ai", queue_run_dir=str(queue_dir / "item"))
 
     def test_replay_without_upload_is_reported_as_failure(self) -> None:
         run = {
@@ -73,12 +66,12 @@ class PlatformStateTests(unittest.TestCase):
             patch("clippublisher.config.AppConfig.from_runtime",
                   return_value=SimpleNamespace(timezone_name="UTC")),
             patch("clippublisher.youtube_replay.YouTubeReplay", return_value=replay),
-            patch.object(clipper_pipeline, "get_clip_run", return_value={"status": "running"}),
+            patch.object(clipper_pipeline, "get_clip_run", return_value={"stage": "source"}),
             patch.object(clipper_pipeline, "update_clip_run") as update,
         ):
             with self.assertRaisesRegex(RuntimeError, "was not uploaded"):
                 clipper_pipeline._run_youtube_replay(run, runtime())
-        self.assertEqual(update.call_args.kwargs["status"], "failed")
+        self.assertEqual(update.call_args.kwargs["stage"], "failed")
 
     def test_unassigned_replay_slot_is_skipped_without_upload(self) -> None:
         run = {
@@ -95,7 +88,7 @@ class PlatformStateTests(unittest.TestCase):
         ):
             clipper_pipeline._run_youtube_replay(run, runtime())
         replay.process_due.assert_not_called()
-        self.assertEqual("skipped", update.call_args.kwargs["status"])
+        self.assertEqual("skipped", update.call_args.kwargs["stage"])
 
     def test_only_platform_adhoc_youtube_uses_direct_publish(self) -> None:
         publisher = MagicMock()

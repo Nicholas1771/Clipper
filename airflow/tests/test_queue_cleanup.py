@@ -27,9 +27,14 @@ class QueueCleanupTests(unittest.TestCase):
         path.write_bytes(b"media")
         return path
 
-    def state(self, account, run, stage):
-        timestamp = "2026-01-14T00:00:00+00:00" if run == "recent" else "2026-01-01T00:00:00+00:00"
-        return {"status": "success", "phase": "published", "published_at": {"instagram": timestamp}}
+    def runs(self, account):
+        return {
+            name: {
+                "stage": "published",
+                "published_at": datetime(2026, 1, 14 if name == "recent" else 1, tzinfo=timezone.utc),
+            }
+            for name in ("old", "protected", "recent")
+        }
 
     def remove_videos(self):
         return cleanup.remove_published_videos(self.queue, "sample", UTC, now=self.now, keep_days=5)
@@ -40,7 +45,7 @@ class QueueCleanupTests(unittest.TestCase):
         recent = self.media("recent")
         plan = {"entries": [{"run_dir": "Archive/protected"}]}
         with patch.object(cleanup, "_read_replay_state", return_value=(plan, self.history)), \
-             patch.object(cleanup, "load_stage_state", side_effect=self.state):
+             patch.object(cleanup, "folder_runs", side_effect=self.runs):
             self.assertEqual((1, 5), self.remove_videos())
         self.assertFalse(old.exists())
         self.assertTrue(protected.exists())
@@ -50,7 +55,7 @@ class QueueCleanupTests(unittest.TestCase):
         media = self.media("old")
         states = [(None, self.history), ({"entries": [{"run_dir": "Archive/old"}]}, self.history)]
         with patch.object(cleanup, "_read_replay_state", side_effect=states), \
-             patch.object(cleanup, "load_stage_state", side_effect=self.state):
+             patch.object(cleanup, "folder_runs", side_effect=self.runs):
             self.assertEqual((0, 0), self.remove_videos())
         self.assertTrue(media.exists())
 
@@ -68,7 +73,7 @@ class QueueCleanupTests(unittest.TestCase):
         summary = self.media("old", "ai/summary.txt")
         video = self.media("old")
         recent = self.media("recent", "ai/reference_frame_1.jpg")
-        with patch.object(cleanup, "load_stage_state", side_effect=self.state):
+        with patch.object(cleanup, "folder_runs", side_effect=self.runs):
             self.assertEqual((1, 5), cleanup.remove_frame_images(self.queue, "sample", now=self.now, keep_days=7))
         self.assertFalse(old.exists())
         self.assertTrue(summary.exists() and video.exists() and recent.exists())
@@ -80,11 +85,9 @@ class QueueCleanupTests(unittest.TestCase):
             self.media(name, "source/clip.mp4", parent=".")
         claimed = self.media("20260101_000000_claimed", "source/clip.mp4", parent="processing")
 
-        def state(account, run, stage):
-            return {"phase": "published"} if run.endswith("published") else {}
-
+        runs = {"20260101_000000_published": {"stage": "published"}}
         with patch.object(cleanup, "_unresolved_runs", return_value={"20260101_000000_uncertain"}), \
-             patch.object(cleanup, "load_stage_state", side_effect=state):
+             patch.object(cleanup, "folder_runs", return_value=runs):
             self.assertEqual(
                 (2, 10),
                 cleanup.remove_unfinished_runs(self.queue, "sample", UTC, now=self.now, keep_days=7),

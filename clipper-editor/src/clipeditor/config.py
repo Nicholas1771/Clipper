@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 import platform
 
+from common.creators import Creator
 from common.runtime import Runtime, resolve_path
 
 
@@ -32,6 +33,7 @@ class AppConfig:
     trim_start_seconds: float = 0.0
     trim_end_seconds: float = 0.0
     audio_pitch_scale: float = 1.0
+    creators: tuple[Creator, ...] = ()
 
     @classmethod
     def from_runtime(cls, runtime: Runtime) -> "AppConfig":
@@ -47,6 +49,7 @@ class AppConfig:
             watermark_font_file=watermark_font_file,
             watermark_font_name=settings["watermark_font_name"] or _default_font_name(),
             watermark_text=runtime.account_name,
+            creators=runtime.creators,
             timezone_name=runtime.account["timezone"],
             **{
                 name: settings[name]

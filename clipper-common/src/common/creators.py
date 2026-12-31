@@ -5,8 +5,6 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any
 
-from common.job import current_account
-
 active_creator_name: ContextVar[str] = ContextVar("active_creator_name", default="")
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -45,17 +43,25 @@ def creator_payload(creator: Creator) -> dict[str, Any]:
     return {"name": creator.name, "display_name": creator.display_name, "settings": creator.settings}
 
 
-def read_creator(run_dir: Path) -> dict[str, Any]:
-    from common.run_state_store import load_queue_state
+def creator_for_run(creators: tuple[Creator, ...], run: dict[str, Any] | None) -> Creator:
+    creator_id = run["creator_id"] if run else ""
+    creator = next((creator for creator in creators if creator.name == creator_id), None)
+    if creator is None and run and not creator_id and len(creators) == 1:
+        creator = creators[0]
+    if creator is None:
+        raise RuntimeError(f"Run {run['run_id'] if run else '<unknown>'} has no configured creator.")
+    return creator
 
-    payload = load_queue_state(current_account(), run_dir.name).get("creator_snapshot")
-    if not isinstance(payload, dict) or not isinstance(payload.get("settings"), dict):
-        raise RuntimeError(f"PostgreSQL creator metadata is missing or invalid for run {run_dir.name}.")
-    return payload
+
+def read_creator(creators: tuple[Creator, ...], run_dir: Path) -> dict[str, Any]:
+    """The configured creator of the run that owns a queue folder."""
+    from common.run_store import run_for_folder
+
+    return creator_payload(creator_for_run(creators, run_for_folder(run_dir)))
 
 
 def config_for_creator(config: Any, payload: dict[str, Any]) -> Any:
-    """Apply the queued creator snapshot, without changing shared process configuration."""
+    """Apply a creator's settings, without changing shared process configuration."""
     settings = payload.get("settings", {})
     active_creator_name.set(str(payload.get("display_name") or ""))
     if not settings:
@@ -84,4 +90,4 @@ def config_for_creator(config: Any, payload: dict[str, Any]) -> Any:
 
 
 def config_for_run(config: Any, run_dir: Path) -> Any:
-    return config_for_creator(config, read_creator(run_dir))
+    return config_for_creator(config, read_creator(config.creators, run_dir))

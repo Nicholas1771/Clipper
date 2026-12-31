@@ -157,7 +157,7 @@ def persist_platform_plan(plan: dict[str, Any]) -> dict[str, Any]:
                 for slot in slots:
                     cursor.execute(
                         "INSERT INTO clipper.clip_runs "
-                        "(run_id, account_id, local_date, slot_key, slot_at, kind, status, "
+                        "(run_id, account_id, local_date, slot_key, slot_at, kind, stage, "
                         "platforms, creator_id, creator_name) "
                         "VALUES (%s, %s, %s, %s, %s, %s, 'pending', %s, %s, %s) "
                         "ON CONFLICT (run_id) DO NOTHING",

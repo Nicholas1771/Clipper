@@ -139,11 +139,11 @@ async function overview() {
     el("div", { class: "grid" },
       el("div", {}, el("h2", {}, "Upcoming"), grid("upcoming", [
         ["time", "Time", { render: when }], ["account", "Account"], ["creator", "Creator"],
-        ["platform", "Platform"], ["status", "Status", { render: badge }],
+        ["platform", "Platform"], ["stage", "Stage", { render: badge }],
       ], info.upcoming, "No posts are scheduled right now.")),
       el("div", {}, el("h2", {}, "Problems, last 7 days"), grid("problems", [
         ["time", "Time", { render: when }], ["account", "Account"], ["platform", "Platform"],
-        ["status", "Status", { render: badge }], ["error", "Error", { render: text }],
+        ["stage", "Stage", { render: badge }], ["error", "Error", { render: text }],
       ], info.problems, "No failed runs in the last 7 days."))),
     el("div", { class: "grid" },
       el("div", {}, el("h2", {}, "Accounts"), grid("accounts", [
@@ -200,7 +200,7 @@ async function runs() {
       ["success", "Success", { num: true, render: (v) => v == null ? "—" : v + "%" }]], summary),
     el("h2", {}, "Runs (" + matching.length + (matching.length > 500 ? ", first 500 in this order shown" : "") + ")"),
     grid("runs", [["time", "Time", { render: when }], ["account", "Account"], ["creator", "Creator"],
-      ["platform", "Platform"], ["status", "Status", { render: badge }], ["detail", "Detail", { render: text }]],
+      ["platform", "Platform"], ["stage", "Stage", { render: badge }], ["detail", "Detail", { render: text }]],
     matching, "No runs match these filters.", 500),
   ];
 }

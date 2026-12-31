@@ -18,18 +18,18 @@ OWNER = "a" * 64
 RUNTIME = SimpleNamespace(account_name="Sample", queue_dir=Path("queue"))
 
 
-def clip_run(stage="source", status="running"):
+def clip_run(stage="source"):
     return {
         "run_id": "sample-clip", "account_id": "sample", "platforms": ["instagram"],
         "slot_key": "instagram-000",
-        "status": status, "stage": stage, "kind": "clip",
+        "stage": stage, "kind": "clip",
         "slot_at": datetime.now(timezone.utc), "queue_run_dir": str(Path("queue") / "item"),
     }
 
 
 class StagedPipelineTests(unittest.TestCase):
     def test_refuses_to_repeat_a_completed_publish(self):
-        run = clip_run("complete", "success")
+        run = clip_run("published")
         with patch.object(staged, "get_clip_run", return_value=run), \
              patch.object(staged, "_publish_clip") as publish:
             with self.assertRaisesRegex(RuntimeError, "Cannot execute publisher"):
@@ -37,7 +37,7 @@ class StagedPipelineTests(unittest.TestCase):
         publish.assert_not_called()
 
     def test_skipped_run_does_not_execute_downstream_stages(self):
-        run = clip_run("complete", "skipped")
+        run = clip_run("skipped")
         with patch.object(staged, "get_clip_run", return_value=run), \
              patch.object(staged, "load_runtime") as load:
             self.assertEqual("skipped", staged.execute_stage(run["run_id"], "sample", "instagram", "ai", OWNER))
@@ -70,7 +70,7 @@ class StagedPipelineTests(unittest.TestCase):
              self.assertLogs(staged.logger, level="ERROR"):
             with self.assertRaisesRegex(RuntimeError, "source failed"):
                 staged.execute_stage(run["run_id"], "sample", "instagram", "source", OWNER)
-        self.assertEqual("failed", update.call_args.kwargs["status"])
+        self.assertEqual("failed", update.call_args.kwargs["stage"])
 
     def test_expired_sourced_run_can_resume_processing(self):
         run = clip_run()
@@ -85,27 +85,17 @@ class StagedPipelineTests(unittest.TestCase):
         update.assert_not_called()
 
     def test_interrupted_publish_is_uncertain(self):
-        run = clip_run("publisher")
-        current = clip_run("publisher", "publishing")
-        with patch.object(staged, "get_clip_run", side_effect=[run, current]), \
-             patch.object(staged, "assert_stage_owner"), \
-             patch.object(staged, "load_runtime", return_value=RUNTIME), \
-             patch.object(staged, "_publish_clip", side_effect=RuntimeError("upload error")), \
-             patch.object(staged, "update_clip_run") as update, \
-             self.assertLogs(staged.logger, level="ERROR"):
-            with self.assertRaisesRegex(RuntimeError, "upload error"):
-                staged.execute_stage(run["run_id"], "sample", "instagram", "publisher", OWNER)
-        self.assertEqual("publish_uncertain", update.call_args.kwargs["status"])
+        self._assert_publisher_error_stage("publishing", "publish_uncertain")
 
     def test_publisher_error_before_external_attempt_is_failed(self):
-        self._assert_publisher_error_status("publisher", "running", "failed")
+        self._assert_publisher_error_stage("publisher", "failed")
 
     def test_post_publish_error_preserves_confirmed_success(self):
-        self._assert_publisher_error_status("publisher_confirmed", "publishing", "success")
+        self._assert_publisher_error_stage("published", "published")
 
-    def _assert_publisher_error_status(self, stage, status, expected):
+    def _assert_publisher_error_stage(self, stage, expected):
         run = clip_run("publisher")
-        current = clip_run(stage, status)
+        current = clip_run(stage)
         with patch.object(staged, "get_clip_run", side_effect=[run, current]), \
              patch.object(staged, "assert_stage_owner"), \
              patch.object(staged, "load_runtime", return_value=RUNTIME), \
@@ -114,7 +104,7 @@ class StagedPipelineTests(unittest.TestCase):
              self.assertLogs(staged.logger, level="ERROR"):
             with self.assertRaisesRegex(RuntimeError, "publisher error"):
                 staged.execute_stage(run["run_id"], "sample", "instagram", "publisher", OWNER)
-        self.assertEqual(expected, update.call_args.kwargs["status"])
+        self.assertEqual(expected, update.call_args.kwargs["stage"])
 
     def test_claim_blocks_overlapping_account_work(self):
         connection = MagicMock()

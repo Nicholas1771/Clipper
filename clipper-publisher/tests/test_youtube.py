@@ -7,7 +7,8 @@ from unittest import mock
 from clippublisher import youtube_client
 from clippublisher.config import AppConfig
 from clippublisher.models import QueueItem
-from state_fakes import QUEUE_STATES, install_postgres_state, register_run
+from common.creators import Creator
+from state_fakes import install_postgres_state, register_run
 
 
 class UploadBoundaryTests(unittest.TestCase):
@@ -93,7 +94,6 @@ class YouTubeMetadataTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         register_run("r")
-        QUEUE_STATES["r"]["creator_snapshot"]["settings"]["STREAMER_HASHTAG"] = ""
         load_youtube = mock.patch.object(youtube_client, "load_youtube_state", return_value={"refresh_token": "saved"})
         load_youtube.start()
         self.addCleanup(load_youtube.stop)
@@ -112,6 +112,7 @@ class YouTubeMetadataTests(unittest.TestCase):
 
     def config(self, **overrides):
         config = mock.MagicMock(spec=AppConfig)
+        config.creators = (Creator("sample", 1, 1.0, {"STREAMER_NAME": "Sample"}),)
         config.queue_dir = Path(self.directory.name) / "queue"
         config.youtube_privacy_status = "public"
         config.youtube_category_id = "24"
@@ -186,8 +187,7 @@ class YouTubeMetadataTests(unittest.TestCase):
     def test_policy_usage_is_attributed_to_clip_before_rejection(self):
         run = Path(self.directory.name) / "clip"
         run.mkdir()
-        register_run("clip")
-        QUEUE_STATES["clip"]["run_reporting"] = {"run_id": "policy-run"}
+        register_run("clip", run_id="policy-run")
         response = self.ai_response(decision="block", reason="Policy violation.")
         body = response.json()
         body["usageMetadata"] = {"promptTokenCount": 1000, "candidatesTokenCount": 100}

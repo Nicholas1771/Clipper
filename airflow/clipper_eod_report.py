@@ -19,6 +19,7 @@ from clipper_state import connect_state_db
 from clipper_eod_views import build_top_posts
 from common.cost_reports import search_cost, usage_between
 from common.gemini_usage import GeminiUsage
+from common.run_store import ACTIVE_STAGES
 
 REPORT_TZ = ZoneInfo("America/New_York")
 
@@ -45,7 +46,7 @@ def build_report(end: datetime) -> str:
     try:
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT account_id, creator_name, slot_key, status, platforms FROM clipper.clip_runs "
+                "SELECT account_id, creator_name, slot_key, stage, platforms FROM clipper.clip_runs "
                 "WHERE account_id = ANY(%s) AND slot_at >= %s AND slot_at < %s "
                 "AND (slot_key LIKE 'instagram-%%' OR slot_key LIKE 'youtube-%%' "
                 "OR slot_key LIKE 'clip-%%' OR slot_key LIKE 'youtube_replay-%%')",
@@ -56,7 +57,7 @@ def build_report(end: datetime) -> str:
         connection.close()
 
     groups: dict[tuple[str, str], dict] = defaultdict(
-        lambda: {"scheduled": defaultdict(int), "statuses": defaultdict(int), "search": [], "ai": []}
+        lambda: {"scheduled": defaultdict(int), "stages": defaultdict(int), "search": [], "ai": []}
     )
     labels = {}
     for account, config in configs.items():
@@ -64,7 +65,7 @@ def build_report(end: datetime) -> str:
             key = (account, creator.display_name.casefold())
             labels[key] = creator.display_name
             groups[key]
-    for account, creator, slot_key, status, platforms in runs:
+    for account, creator, slot_key, stage, platforms in runs:
         name = creator.strip() or "Unassigned"
         key = (account, name.casefold())
         labels.setdefault(key, name)
@@ -77,7 +78,7 @@ def build_report(end: datetime) -> str:
             raise RuntimeError(f"Scheduled run {account}/{slot_key} has invalid platforms.")
         for platform in set(platforms):
             group["scheduled"][platform] += 1
-            group["statuses"][status] += 1
+            group["stages"][stage] += 1
 
     for account in accounts:
         search, ai = usage_between(account, start, cutoff)
@@ -96,7 +97,7 @@ def build_report(end: datetime) -> str:
     for key in sorted(groups):
         account, _ = key
         group = groups[key]
-        status = group["statuses"]
+        stages = group["stages"]
         if lines:
             lines.append("")
         lines.append(f"Summary - {' '.join(labels[key].split())} ({account})")
@@ -104,13 +105,13 @@ def build_report(end: datetime) -> str:
             lines.append(f"Date: {start.date()}")
         lines.extend([
             f"Scheduled: Instagram {group['scheduled']['instagram']} | YouTube {group['scheduled']['youtube']}",
-            f"Posts: {status['success']} successful | {status['failed']} failed | {status['skipped']} skipped",
+            f"Posts: {stages['published']} successful | {stages['failed']} failed | {stages['skipped']} skipped",
         ])
-        pending = sum(status[s] for s in ("pending", "queued", "running", "publishing"))
+        pending = sum(stages[stage] for stage in ("pending", *ACTIVE_STAGES))
         if pending:
             lines.append(f"Pending or in progress: {pending}")
-        if status["publish_uncertain"]:
-            lines.append(f"Publish uncertain: {status['publish_uncertain']}")
+        if stages["publish_uncertain"]:
+            lines.append(f"Publish uncertain: {stages['publish_uncertain']}")
         search = group["search"]
         ai = GeminiUsage(tuple(group["ai"]))
         unknown_search = sum(row["results"] is None for row in search)

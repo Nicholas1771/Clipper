@@ -63,14 +63,19 @@ CREATE TABLE IF NOT EXISTS clipper.clip_runs (
     slot_key text NOT NULL,
     slot_at timestamptz NOT NULL,
     kind text NOT NULL CHECK (kind IN ('clip', 'youtube_replay')),
-    status text NOT NULL CONSTRAINT clip_runs_status_check CHECK (
-        status IN ('pending', 'queued', 'running', 'publishing', 'success', 'skipped', 'failed', 'publish_uncertain')
-    ),
-    stage text NOT NULL DEFAULT 'planned',
+    -- Where the run is; see common/run_store.py.
+    stage text NOT NULL CONSTRAINT clip_runs_stage_check CHECK (stage IN (
+        'pending', 'queued', 'source', 'ai', 'editor', 'publisher', 'publishing',
+        'published', 'skipped', 'failed', 'publish_uncertain'
+    )),
     platforms jsonb NOT NULL DEFAULT '[]'::jsonb,
     creator_id text NOT NULL DEFAULT '',
     creator_name text NOT NULL DEFAULT '',
     queue_run_dir text,
+    clip_id text,
+    media_id text,
+    post_url text,
+    published_at timestamptz,
     error text,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -78,7 +83,7 @@ CREATE TABLE IF NOT EXISTS clipper.clip_runs (
     UNIQUE (account_id, local_date, slot_key)
 );
 
-CREATE INDEX IF NOT EXISTS clip_runs_due_idx
-    ON clipper.clip_runs (status, slot_at);
+CREATE INDEX IF NOT EXISTS clip_runs_stage_idx
+    ON clipper.clip_runs (stage, slot_at);
 
 GRANT SELECT, INSERT, UPDATE ON clipper.clip_runs TO airflow, ubuntu;

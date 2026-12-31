@@ -25,6 +25,7 @@ from clipper_state import (
 )
 from common.job import job
 from common.logging_utils import configure_app_logging
+from common.run_store import WORKING_STAGES
 from common.runtime import load_runtime
 
 logger = logging.getLogger("clipper.airflow.staged_pipeline")
@@ -42,35 +43,35 @@ def claim_stage_run(run_id: str, account_id: str, platform: str, owner: str) -> 
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT account_id, platforms, kind, status, slot_key FROM clipper.clip_runs "
+                    "SELECT account_id, platforms, kind, stage, slot_key FROM clipper.clip_runs "
                     "WHERE run_id = %s FOR UPDATE",
                     (run_id,),
                 )
                 row = cursor.fetchone()
                 if row is None:
                     raise ValueError("Clip run does not exist.")
-                account, platforms, kind, status, slot_key = row
+                account, platforms, kind, stage, slot_key = row
                 if account != account_id or platforms != [platform]:
                     raise ValueError("Run does not belong to the requested account and platform.")
                 if not is_platform_run(slot_key):
                     raise ValueError("Legacy runs cannot be executed by a platform DAG.")
                 if kind not in {"clip", "youtube_replay"} or (kind == "youtube_replay" and platform != "youtube"):
                     raise ValueError("Run kind does not match the platform.")
-                if status != "queued":
-                    raise RuntimeError(f"Run cannot be claimed in state {status}.")
+                if stage != "queued":
+                    raise RuntimeError(f"Run cannot be claimed at stage {stage}.")
                 if platform_is_stopped(cursor, account_id, platform):
                     raise RuntimeError(f"Account {account_id} is stopped or has no {platform} account.")
                 cursor.execute(
                     "SELECT run_id FROM clipper.clip_runs WHERE account_id = %s "
-                    "AND run_id <> %s AND status IN ('running', 'publishing') LIMIT 1",
-                    (account_id, run_id),
+                    "AND run_id <> %s AND stage = ANY(%s) LIMIT 1",
+                    (account_id, run_id, list(WORKING_STAGES)),
                 )
                 if cursor.fetchone() is not None:
                     raise RuntimeError(f"Account {account_id} already has active pipeline work.")
                 cursor.execute(
-                    "UPDATE clipper.clip_runs SET status = 'running', stage = 'source', "
+                    "UPDATE clipper.clip_runs SET stage = 'source', "
                     "execution_owner = %s, updated_at = now() "
-                    "WHERE run_id = %s AND status = 'queued' AND execution_owner IS NULL",
+                    "WHERE run_id = %s AND stage = 'queued' AND execution_owner IS NULL",
                     (owner, run_id),
                 )
                 if cursor.rowcount != 1:
@@ -92,13 +93,13 @@ def assert_stage_owner(run_id: str, owner: str, stage: str) -> None:
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT execution_owner, status, stage FROM clipper.clip_runs WHERE run_id = %s FOR UPDATE",
+                    "SELECT execution_owner, stage FROM clipper.clip_runs WHERE run_id = %s FOR UPDATE",
                     (run_id,),
                 )
                 row = cursor.fetchone()
                 if row is None or row[0] != owner:
                     raise RuntimeError("The pipeline run belongs to a different Airflow execution.")
-                if row[1:] != ("running", stage):
+                if row[1] != stage:
                     raise RuntimeError(f"The pipeline is no longer ready for stage {stage}.")
     finally:
         connection.close()
@@ -114,12 +115,12 @@ def execute_stage(run_id: str, account_id: str, platform: str, stage: str, owner
         raise ValueError("Run does not belong to the requested account and platform.")
     if not is_platform_run(run["slot_key"]):
         raise ValueError("Legacy runs cannot be executed by a platform DAG.")
-    if run["status"] == "skipped":
+    if run["stage"] == "skipped":
         return "skipped"
     if stage == "source":
         run = claim_stage_run(run_id, account_id, platform, owner)
-    elif run["status"] != "running" or run["stage"] != stage:
-        raise RuntimeError(f"Cannot execute {stage}: run is {run['status']} at {run['stage']}.")
+    elif run["stage"] != stage:
+        raise RuntimeError(f"Cannot execute {stage}: run is at {run['stage']}.")
     else:
         assert_stage_owner(run_id, owner, stage)
 
@@ -130,7 +131,7 @@ def execute_stage(run_id: str, account_id: str, platform: str, stage: str, owner
             and not run["slot_key"].startswith("platform-adhoc-")
             and datetime.now(timezone.utc) - run["slot_at"].astimezone(timezone.utc) > SLOT_GRACE
         ):
-            update_clip_run(run_id, status="skipped", stage="complete", error="Slot expired before processing began.")
+            update_clip_run(run_id, stage="skipped", error="Slot expired before processing began.")
             return "skipped"
         runtime = load_runtime(account_id)
         with job(account_id, account_name=runtime.account_name, run_id=run_id):
@@ -157,13 +158,11 @@ def execute_stage(run_id: str, account_id: str, platform: str, stage: str, owner
             return "success" if stage == "publisher" else "running"
     except Exception as error:
         current = get_clip_run(run_id)
-        if current and current["status"] in {"running", "publishing"}:
-            status = (
-                "success" if current.get("stage") == "publisher_confirmed"
-                else "publish_uncertain" if current["status"] == "publishing"
-                else "failed"
-            )
-            update_clip_run(run_id, status=status, error=f"{type(error).__name__}: {error}")
+        if current and current["stage"] in (*WORKING_STAGES, "published"):
+            final = current["stage"]
+            if final != "published":
+                final = "publish_uncertain" if final == "publishing" else "failed"
+            update_clip_run(run_id, stage=final, error=f"{type(error).__name__}: {error}")
         logger.exception("Pipeline stage %s failed for %s.", stage, run_id)
         raise
 

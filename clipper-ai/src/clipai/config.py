@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from common.creators import Creator
 from common.runtime import Runtime
 
 _PLACEMENT_SETTINGS = (
@@ -31,6 +32,7 @@ class AppConfig:
     watermark_bottom_y: float = 0.5
     watermark_size: float = 0.02
     watermark_opacity: float = 0.42
+    creators: tuple[Creator, ...] = ()
 
     @classmethod
     def from_runtime(cls, runtime: Runtime) -> "AppConfig":
@@ -47,5 +49,6 @@ class AppConfig:
             kick_placement_model=settings["kick_placement_model"],
             context_model=settings["context_model"],
             youtube_selection_mode=runtime.youtube_selection_mode,
+            creators=runtime.creators,
             **{name: settings[name] for name in _PLACEMENT_SETTINGS},
         )

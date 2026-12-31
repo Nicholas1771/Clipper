@@ -8,13 +8,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
+from uuid import uuid4
 
 from clippublisher import runner
 from clippublisher.config import AppConfig
 from clippublisher.models import QueueItem
+from common import run_store
 from common.job import job
-from common.reporting import record_search_usage, sourcing_run
-from common.run_state_store import save_stage_state
+from common.reporting import record_search_usage
 
 
 @unittest.skipUnless(os.environ.get("CLIPPER_TEST_DATABASE"), "Requires an isolated PostgreSQL test database")
@@ -35,8 +36,8 @@ class SuccessAlertTests(unittest.TestCase):
         modules = mock.patch.dict(sys.modules, {"clipper_state": state})
         modules.start()
         self.addCleanup(modules.stop)
-        self.enterContext(job("sample", run_id="sample-instagram-000"))
-        save_stage_state("sample", "scheduler", "scheduler", "scheduled", {"slot_index": 2, "total_slots": 5})
+        self.run_id = f"sample-instagram-{uuid4().hex}"
+        self.enterContext(job("sample", run_id=self.run_id))
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -57,18 +58,11 @@ class SuccessAlertTests(unittest.TestCase):
         self.config = mock.Mock(spec=AppConfig, queue_dir=self.queue, timezone_name="America/New_York")
         self.branding = self.run / "editor" / "branding.json"
         self.branding.write_text(json.dumps({"mode": "Manual", "placement": 6}))
-        with sourcing_run() as run_id:
-            record_search_usage(self.queue, 25)
-        self.run_id = run_id
+        record_search_usage(self.queue, 25)
 
     def details(self, **kwargs):
-        metadata = {
-            "creator_snapshot": {
-                "name": "n3on", "display_name": "N3on", "settings": {"STREAMER_HASHTAG": "n3on"},
-            },
-            "run_reporting": {"run_id": self.run_id, "creator_id": "n3on"},
-        }
-        with mock.patch("common.run_state_store.load_queue_state", return_value=metadata), \
+        runs = {"clip": {"run_id": self.run_id, "creator_id": "n3on", "creator_name": "N3on"}}
+        with mock.patch.object(run_store, "folder_runs", return_value=runs), \
              mock.patch.object(runner, "datetime", wraps=datetime) as clock:
             clock.now.return_value = datetime(2026, 10, 17, 23, tzinfo=timezone.utc)
             return runner.posted_alert_details(self.config, self.item, **kwargs)
@@ -78,10 +72,10 @@ class SuccessAlertTests(unittest.TestCase):
         with mock.patch.object(runner, "send_email_alert") as send:
             runner.send_posted_alert(
                 clip_id="123", author_handle="original", publish_result={"id": "ig123"},
-                details=details, subject=runner.alert_subject(self.config, "123", "Success"),
+                details=details, subject=runner.alert_subject("123", "Success"),
             )
         call = send.call_args.kwargs
-        self.assertEqual("Success [3/5]", call["subject"])
+        self.assertEqual("Success", call["subject"])
         self.assertEqual(
             "Info\n"
             "Creator: N3on\n"
@@ -107,12 +101,9 @@ class SuccessAlertTests(unittest.TestCase):
         self.assertNotIn("Editor", self.details())
         self.assertNotIn("Branding:", self.details())
 
-    def test_missing_postgres_creator_metadata_fails_explicitly(self):
-        self.manifest.write_text('{"clip_id": "123"}')
-        self.branding.unlink()
-        with mock.patch("common.run_state_store.load_queue_state", return_value={"phase": "published"}):
-            with self.assertRaisesRegex(RuntimeError, "PostgreSQL creator metadata is missing"):
-                runner.posted_alert_details(self.config, self.item)
+    def test_missing_run_reports_an_unknown_creator(self):
+        with mock.patch.object(run_store, "folder_runs", return_value={}):
+            self.assertIn("Creator: unknown\n", runner.posted_alert_details(self.config, self.item))
 
     def test_invalid_or_future_timestamp_is_reported_unknown(self):
         for value in ["not-a-date", "2026-10-17T18:00:00", "2026-10-18T18:00:00Z"]:

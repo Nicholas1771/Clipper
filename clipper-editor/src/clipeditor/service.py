@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from common import run_store
 from common.creators import config_for_run
-from common.job import current_account
 
 import json
 import logging
@@ -32,18 +32,6 @@ def load_json(path: Path) -> Any:
 def write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-
-def _load_queue_state(run_dir: Path) -> dict[str, Any]:
-    from common.run_state_store import load_queue_state
-
-    return load_queue_state(current_account(), run_dir.name)
-
-
-def _save_queue_state(run_dir: Path, payload: dict[str, Any]) -> None:
-    from common.run_state_store import save_queue_state
-
-    save_queue_state(current_account(), run_dir.name, str(payload.get("phase") or ""), payload)
 
 
 class ClipEditorService:
@@ -468,11 +456,11 @@ class ClipEditorService:
         items: list[Path] = []
         if not self.config.queue_dir.exists():
             return items
+        runs = run_store.folder_runs()
         for child in sorted(self.config.queue_dir.iterdir(), key=lambda path: (path.stat().st_mtime, path.name), reverse=True):
             if not child.is_dir() or child.name in {"processing", "Archive", "Test", "source"}:
                 continue
-            state = _load_queue_state(child)
-            if state.get("phase") != "ai_processed":
+            if runs.get(child.name, {}).get("stage") != "editor":
                 continue
             ai_analysis_path = child / "ai" / "analysis.json"
             summary_path = child / "ai" / "summary.txt"
@@ -484,58 +472,17 @@ class ClipEditorService:
             items.append(child)
         return items
 
-    def _mark_edited(self, run_dir: Path, edited_video_path: Path, state: dict[str, Any]) -> None:
-        payload = {
-            **state,
-            "phase": "edited",
-            "next_stage": "publish",
-            "updated_at": datetime.now(self._tz).isoformat(),
-            "editor_video": edited_video_path.relative_to(run_dir).as_posix(),
-        }
-        _save_queue_state(run_dir, payload)
-
-        account = current_account()
-        from common.run_state_store import load_stage_state, save_stage_state
-
-        scheduler_payload = load_stage_state(account, "scheduler", "scheduler")
-        if not isinstance(scheduler_payload, dict):
-            scheduler_payload = {}
-        scheduler_payload.update(
-            {
-                "date": datetime.now(self._tz).date().isoformat(),
-                "phase": "edited",
-                "next_stage": "publish",
-                "updated_at": datetime.now(self._tz).isoformat(),
-            }
-        )
-        save_stage_state(account, "scheduler", "scheduler", str(scheduler_payload.get("phase") or ""), scheduler_payload)
-
-    def _has_pending_ai_stage(self) -> bool:
-        if not self.config.queue_dir.exists():
-            return False
-        for child in sorted(self.config.queue_dir.iterdir(), key=lambda path: (path.stat().st_mtime, path.name), reverse=True):
-            if not child.is_dir() or child.name in {"processing", "Archive", "Test", "source"}:
-                continue
-            state = _load_queue_state(child)
-            if isinstance(state, dict) and state.get("phase") in {"ai_processed", "edited"}:
-                return True
-        return False
-
     def process_once(self, run_dir: Path | None = None) -> bool:
         ready_items = self._ready_items()
         if run_dir is not None:
             target = run_dir.resolve()
             ready_items = [item for item in ready_items if item.resolve() == target]
             if not ready_items:
-                state = _load_queue_state(target)
-                if state.get("phase") == "edited":
+                if (run_store.run_for_folder(target) or {}).get("stage") == "publisher":
                     return True
                 raise RuntimeError(f"ClipEditor cannot process the requested AI-processed run: {run_dir}.")
         for run_dir in ready_items:
             self.config = config_for_run(self._base_config, run_dir)
-            state = _load_queue_state(run_dir)
-            if state.get("phase") == "edited":
-                continue
             ai_state = load_json(run_dir / "ai" / "analysis.json")
             if not isinstance(ai_state, dict):
                 logger.info("Skipping %s because ClipAI analysis is missing.", run_dir.name)
@@ -578,7 +525,6 @@ class ClipEditorService:
                     logger.warning("Kick branding for %s used an editor fallback position.", run_dir.name)
             write_json(editor_dir / "branding.json", branding)
             self._write_metadata_files(run_dir, manifest)
-            self._mark_edited(run_dir, edited_path, state)
             logger.info(
                 "Completed ClipEditor processing for %s. add_kick_overlay=%s, overlay_position=%s",
                 run_dir.name,
@@ -586,6 +532,4 @@ class ClipEditorService:
                 overlay_position,
             )
             return True
-        if self._has_pending_ai_stage():
-            logger.info("ClipEditor is waiting for an ai_processed queue item to reach the editor stage.")
         return False

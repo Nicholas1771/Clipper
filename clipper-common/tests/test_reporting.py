@@ -1,3 +1,4 @@
+import contextlib
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import os
@@ -9,14 +10,21 @@ import unittest
 from unittest import mock
 from uuid import uuid4
 
-from common import reporting_store
-from common.job import job
+from common import reporting_store, run_store
+from common.alerts import send_scheduled_failure_alert
+from common.job import current_account, job
 from common.reporting import (
-    SearchUsage, cache_remaining_text, posts_for_day, publish_usage_details,
-    record_post, record_search_usage, record_stage_failure, search_usage, sourcing_run,
+    SearchUsage, cache_remaining_text, publish_usage_details, record_search_usage, search_usage,
 )
 from common.gemini_usage import request_gemini
-from common.run_state_store import save_stage_state
+
+
+@contextlib.contextmanager
+def sourcing_run():
+    """A pipeline run whose ID usage is recorded against."""
+    run_id = uuid4().hex
+    with job(current_account(), run_id=run_id):
+        yield run_id
 
 
 @unittest.skipUnless(os.environ.get("CLIPPER_TEST_DATABASE"), "Requires an isolated PostgreSQL test database")
@@ -26,21 +34,6 @@ class ReportingTests(unittest.TestCase):
         database = os.environ["CLIPPER_TEST_DATABASE"]
         if not re.fullmatch(r"clipper_reporting_test_[a-f0-9]{32}", database) or os.environ.get("CLIPPER_STATE_DB") != database:
             raise RuntimeError("Tests require an isolated reporting test database.")
-
-    def test_creator_survives_status_updates_and_appears_for_unscheduled_daily_rows(self):
-        when = "2026-10-15T18:00:00+00:00"
-        record_post(self.queue, when, ["instagram"], "in progress", creator="Nevaeh")
-        record_post(self.queue, when, ["instagram"], "published", "clip123")
-        rows = posts_for_day(self.queue, date(2026, 10, 15), "UTC")
-        self.assertEqual(rows[0]["creator"], "Nevaeh")
-
-    def test_existing_post_history_remains_readable(self):
-        when = "2026-10-15T18:00:00+00:00"
-        reporting_store.record_post(self.account, when, ["instagram"], "published", "original")
-        rows = posts_for_day(self.queue, date(2026, 10, 15), "UTC")
-        self.assertEqual(rows[0]["status"], "published")
-        self.assertEqual(rows[0]["detail"], "original")
-        self.assertEqual(rows[0]["creator"], "")
 
     def setUp(self):
         self.account = "test" + uuid4().hex
@@ -92,45 +85,11 @@ class ReportingTests(unittest.TestCase):
         self.assertEqual(1, usage.unknown_calls)
         self.assertIn("unknown usage", usage.email_text("run"))
 
-    def test_outcomes_persist_and_plan_resave_cannot_erase_them(self):
-        when = "2026-10-15T18:00:00+00:00"
-        record_post(self.queue, when, ["instagram", "youtube"], "planned")
-        record_post(self.queue, when, ["instagram"], "published", "clip123")
-        record_post(self.queue, when, ["youtube"], "failed", "quota")
-        record_post(self.queue, when, ["instagram", "youtube"], "planned")
-        rows = posts_for_day(self.queue, date(2026, 10, 15), "UTC")
-        self.assertEqual(["published", "failed"], [row["status"] for row in rows])
-        self.assertEqual("quota", rows[1]["detail"])
-        self.assertEqual([], posts_for_day(self.queue, date(2026, 10, 16), "UTC"))
-        record_post(self.queue, when, ["instagram", "youtube"], "abandoned")
-        self.assertEqual(rows, posts_for_day(self.queue, date(2026, 10, 15), "UTC"))
-
-    def test_stage_crashes_are_recorded_but_unrelated_idle_errors_are_not(self):
-        when = "2026-10-15T18:00:00+00:00"
-        for stage, phase in [("ClipAI", "source_consumed"), ("ClipEditor", "ai_processed")]:
-            save_stage_state(self.account, "scheduler", "scheduler", phase, {
-                "scheduled_for": when, "platforms": ["instagram"], "phase": phase,
-            })
-            with mock.patch("common.alerts.send_email_alert") as email:
-                self.assertTrue(record_stage_failure(self.queue, stage, RuntimeError("service down")))
-                email.assert_not_called()
-            row = posts_for_day(self.queue, date(2026, 10, 15), "UTC")[0]
-            self.assertEqual("failed", row["status"])
-            self.assertEqual(f"{stage}: service down", row["detail"])
-        save_stage_state(self.account, "scheduler", "scheduler", "complete", {
-            "scheduled_for": when, "phase": "complete",
-        })
-        record_stage_failure(self.queue, "ClipAI", RuntimeError("unrelated"))
-        self.assertEqual(row, posts_for_day(self.queue, date(2026, 10, 15), "UTC")[0])
-
-    def test_final_stage_failure_sends_one_formatted_alert_only_when_no_publish_completed(self):
-        when = "2026-10-15T18:00:00+00:00"
-        save_stage_state(self.account, "scheduler", "scheduler", "source_consumed", {
-            "scheduled_for": when,
-            "platforms": ["instagram", "youtube"],
-            "creator_name": "Cuffem",
-            "phase": "source_consumed",
-        })
+    def test_scheduled_failure_alert_describes_the_current_run(self):
+        run = {
+            "run_id": "run-1", "platforms": ["instagram", "youtube"], "creator_name": "Cuffem",
+            "slot_at": datetime(2026, 10, 15, 18, tzinfo=timezone.utc),
+        }
         mail_settings = {
             "environment": "PROD", "alert_email_enabled": True, "alert_email_smtp_host": "smtp.example.com",
             "alert_email_smtp_port": 587, "alert_email_use_tls": True,
@@ -138,54 +97,30 @@ class ReportingTests(unittest.TestCase):
             "alert_email_timeout_seconds": 20,
         }
         mail_secrets = {"alert_email_username": "", "alert_email_password": ""}
-        with mock.patch("common.alerts.load_settings", return_value=mail_settings), \
+        with mock.patch.object(run_store, "current_run", return_value=run), \
+             mock.patch("common.alerts.load_settings", return_value=mail_settings), \
              mock.patch("common.alerts.load_secrets", return_value=mail_secrets), \
              mock.patch("common.alerts.smtplib.SMTP") as smtp:
-            self.assertTrue(record_stage_failure(self.queue, "ClipAI", RuntimeError("Gemini timed out")))
-            self.assertTrue(record_stage_failure(self.queue, "ClipAI", RuntimeError("No publish after timeout"), final=True))
-            self.assertTrue(record_stage_failure(self.queue, "ClipAI", RuntimeError("still no publish"), final=True))
-        sent = smtp.return_value.__enter__.return_value.send_message
-        sent.assert_called_once()
-        message = sent.call_args.args[0]
-        self.assertEqual("Clipper | KickzsClipz | IG/YT | Fail - ClipAI", message["Subject"])
+            self.assertTrue(send_scheduled_failure_alert(
+                queue_dir=self.queue, stage="ClipSourcer", error_type="RuntimeError", details="Gemini timed out",
+            ))
+        message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        self.assertEqual("Clipper | KickzsClipz | IG/YT | Fail - ClipSourcer", message["Subject"])
         body = message.get_body(preferencelist=("plain",)).get_content()
-        self.assertIn("Stage: ClipAI", body)
+        self.assertIn("Stage: ClipSourcer", body)
         self.assertIn("Scheduled for: 2026-10-15T18:00:00+00:00", body)
         self.assertIn("Creator: Cuffem", body)
         self.assertIn("Type: RuntimeError", body)
         self.assertIn("Gemini timed out", body)
-        self.assertIn("No publish after timeout", body)
         self.assertIn("multipart/alternative", message.get_content_type())
 
-    def test_final_stage_failure_does_not_alert_after_another_platform_published(self):
-        when = "2026-10-15T18:00:00+00:00"
-        save_stage_state(self.account, "scheduler", "scheduler", "ai_processed", {
-            "scheduled_for": when,
-            "platforms": ["instagram", "youtube"],
-            "phase": "ai_processed",
-        })
-        record_post(self.queue, when, ["instagram"], "published", "ig123")
-        with mock.patch("common.alerts.send_email_alert") as email:
-            self.assertTrue(record_stage_failure(
-                self.queue, "ClipEditor", RuntimeError("editor reported an error"), final=True,
-            ))
-        email.assert_not_called()
-
-    def test_status_journal_failure_is_logged_without_reclassifying_publish(self):
-        with mock.patch("common.reporting.reporting_store.record_post", side_effect=psycopg2.OperationalError("disk full")), \
-             self.assertLogs("common.reporting", level="ERROR"):
-            self.assertFalse(record_post(self.queue, "2026-10-15T18:00:00+00:00", ["instagram"], "published"))
-
-    def test_publish_details_use_stable_run_id_and_live_cache(self):
+    def test_publish_details_use_the_run_id_and_live_cache(self):
         run = self.queue / "processing" / "clip"
         run.mkdir(parents=True)
         with sourcing_run() as run_id:
             record_search_usage(self.queue, 25)
-        state = {
-            "run_reporting": {"run_id": run_id, "creator_id": "creator"},
-            "creator_snapshot": {"name": "creator", "display_name": "Creator", "settings": {}},
-        }
-        with mock.patch("common.run_state_store.load_queue_state", return_value=state), \
+        runs = {"clip": {"run_id": run_id, "creator_id": "creator", "creator_name": "Creator"}}
+        with mock.patch.object(run_store, "folder_runs", return_value=runs), \
              mock.patch("common.reporting.candidate_store.load_candidate_cache", return_value={"items": [{"id": "a"}, {"id": "b"}]}) as cache:
             body = publish_usage_details(self.queue, run)
             self.assertIn("Search requests (run): 25", body)
@@ -196,7 +131,7 @@ class ReportingTests(unittest.TestCase):
             self.assertIn("Gemini AI cost (run): unknown", compact)
             replay = publish_usage_details(self.queue, run, replay=True)
             cache.assert_any_call(self.account, "creator")
-        self.assertIn("predates usage tracking", publish_usage_details(self.queue))
+        self.assertIn("no run recorded", publish_usage_details(self.queue))
         self.assertIn("Search requests (run): 0", replay)
         self.assertIn("$0.0000 CAD", replay)
         self.assertIn("cache: 2", replay)

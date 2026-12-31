@@ -16,14 +16,12 @@ from clipsourcer.config import AppConfig
 from clipsourcer.downloads import download_video_file
 from clipsourcer.models import ClipCandidate
 from clipsourcer.scoring import has_minimum_views, is_recent, matches_keyword, rank_candidates, viral_score
-from clipsourcer.storage import load_seen_ids, write_manifest, write_queue_state
-from common.reporting import record_post, record_stage_failure, sourcing_run
-from common.platforms import read_slot_platforms
-from common.creators import config_for_creator, creator_payload
+from clipsourcer.storage import load_seen_ids, write_manifest
+from common.creators import config_for_creator, creator_for_run, creator_payload
 from common.job import current_account
-from common import candidate_store
+from common import candidate_store, run_store
 from clipsourcer.branding import has_source_kick_branding
-from common.alerts import send_email_alert
+from common.alerts import send_email_alert, send_scheduled_failure_alert
 from common.platforms import PLATFORM_LABELS
 
 
@@ -158,11 +156,7 @@ class ClipSourcerService:
         self.branding_check = branding_check
         self.fetch_items = fetch_items
         self._tz = ZoneInfo(config.source_timezone_name)
-        self._run_reporting: dict[str, Any] = {}
         self._deadline: float | None = None
-
-    def _local_now(self) -> datetime:
-        return datetime.now(self._tz)
 
     def _candidate_identity(self) -> tuple[str, str]:
         creator = self._creator.get("name")
@@ -262,47 +256,7 @@ class ClipSourcerService:
     def _out_of_time(self) -> bool:
         return self._deadline is not None and time.monotonic() >= self._deadline
 
-    def _update_scheduler_state(self, scheduler_state: dict[str, Any], **updates: Any) -> None:
-        updated_scheduler_state = dict(scheduler_state)
-        updated_scheduler_state.update(updates)
-        from common.run_state_store import save_stage_state
-        save_stage_state(current_account(), "scheduler", "scheduler", str(updated_scheduler_state.get("phase") or ""), updated_scheduler_state)
-
-    def _mark_scheduler_source_failed(
-        self,
-        scheduler_state: dict[str, Any],
-        *,
-        attempts: int,
-        reason: str,
-    ) -> None:
-        self._update_scheduler_state(
-            scheduler_state,
-            date=datetime.now(self._tz).date().isoformat(),
-            phase="source_failed",
-            next_stage="schedule_next",
-            source_attempts=attempts,
-            source_failure_reason=reason,
-            updated_at=datetime.now(timezone.utc).isoformat(),
-        )
-
-    def _mark_scheduler_source_skipped(
-        self,
-        scheduler_state: dict[str, Any],
-        *,
-        attempts: int,
-        reason: str,
-    ) -> None:
-        self._update_scheduler_state(
-            scheduler_state,
-            date=datetime.now(self._tz).date().isoformat(),
-            phase="source_skipped",
-            next_stage="schedule_next",
-            source_attempts=attempts,
-            source_skip_reason=reason,
-            updated_at=datetime.now(timezone.utc).isoformat(),
-        )
-
-    def _attempt_sourcing(self, scheduler_state: dict[str, Any]) -> SourcingCycleOutcome:
+    def _attempt_sourcing(self) -> SourcingCycleOutcome:
         logger.info(
             "Starting sourcing cycle (creator=%s, hashtag=%s, lookback_hours=%s, min_views=%s).",
             self._creator.get("display_name") or "standalone",
@@ -480,24 +434,6 @@ class ClipSourcerService:
                 target_video = source_dir / downloaded_video_path.name
                 downloaded_video_path.replace(target_video)
                 downloaded_video_path = target_video
-            write_queue_state(
-                run_dir,
-                phase="sourced",
-                creator_snapshot=self._creator,
-                run_reporting=self._run_reporting,
-                next_stage="ai",
-                source_manifest=(manifest_path.relative_to(run_dir)).as_posix(),
-                source_video=(downloaded_video_path.relative_to(run_dir)).as_posix() if downloaded_video_path is not None else None,
-                ready_for_next="ai",
-            )
-            if scheduler_state.get("phase") == "scheduled":
-                self._update_scheduler_state(
-                    scheduler_state,
-                    date=datetime.now(self._tz).date().isoformat(),
-                    phase="source_consumed",
-                    next_stage="editor",
-                    updated_at=datetime.now(timezone.utc).isoformat(),
-                )
             logger.info("Saved manifest to %s.", manifest_path)
             if downloaded_video_path is not None:
                 logger.info("Saved video to %s.", downloaded_video_path)
@@ -519,73 +455,45 @@ class ClipSourcerService:
     def run_once(self) -> SourcingCycleOutcome:
         self.config = self._base_config
         self._creator = {}
-        from common.run_state_store import load_stage_state
-        account = current_account()
-        state = load_stage_state(account, "scheduler", "scheduler")
+        run = run_store.current_run()
         if self.config.creators:
-            name = state.get("creator") if isinstance(state, dict) else None
-            if not name and len(self.config.creators) > 1:
-                raise ValueError("Multi-creator sourcing requires a scheduler slot with an assigned creator.")
-            creator = next((creator for creator in self.config.creators if creator.name == name), None)
-            if creator is None:
-                if name:
-                    raise ValueError(f"Scheduler assigned an unconfigured creator: {name}")
-                creator = self.config.creators[0]
+            creator = creator_for_run(self.config.creators, run)
             self._creator = creator_payload(creator)
             self.config = config_for_creator(self.config, self._creator)
-        with sourcing_run() as run_id:
-            state = load_stage_state(account, "scheduler", "scheduler")
-            if not isinstance(state, dict):
-                state = {}
-            scheduled_for = state.get("scheduled_for") or self._local_now().isoformat()
-            platforms = read_slot_platforms(self.config.output_dir)
-            self._run_reporting = {
-                "run_id": run_id,
-                "scheduled_for": scheduled_for,
-                "platforms": platforms,
-                "creator_id": self._creator.get("name", ""),
-                "creator": self._creator.get("display_name", ""),
-                "airflow_run_id": state.get("airflow_run_id", ""),
-            }
-            outcome = self._run_once()
-            if outcome.status in {"source_failed", "source_skipped"}:
-                post_status = "skipped" if outcome.status == "source_skipped" else "failed"
-                record_post(
-                    self.config.output_dir, scheduled_for, platforms, post_status, outcome.reason or "Sourcing failed",
-                    creator=self._creator.get("display_name", ""),
-                )
-            if outcome.status == "source_failed":
-                record_stage_failure(
-                    self.config.output_dir,
-                    "ClipSourcer",
-                    RuntimeError(outcome.reason or "No eligible clip was sourced after the scheduled attempts."),
-                    final=True,
-                )
-            elif outcome.status == "source_skipped":
-                labels = [PLATFORM_LABELS.get(platform, platform) for platform in platforms]
-                platform_text = ", ".join(labels)
-                send_email_alert(
-                    app_name="ClipSourcer",
-                    subject="Skip - ClipSourcer",
-                    body=(
-                        "Publish Skip\n"
-                        "Stage: ClipSourcer\n"
-                        f"Scheduled for: {scheduled_for}\n"
-                        f"Platforms: {platform_text or 'none'}\n"
-                        f"Creator: {self._creator.get('display_name', 'unknown')}\n\n"
-                        "Details\n"
-                        f"{outcome.reason or 'No valid clip was sourced.'}\n"
-                    ),
-                    platform=labels[0] if len(labels) == 1 else "",
-                )
-            return outcome
+            if run["creator_id"] != creator.name:
+                run_store.update_run(run["run_id"], creator_id=creator.name, creator_name=creator.display_name)
+        scheduled_for = run["slot_at"].astimezone(self._tz).isoformat()
+        platforms = run["platforms"]
+        outcome = self._run_once(run)
+        if outcome.status == "source_failed":
+            send_scheduled_failure_alert(
+                queue_dir=self.config.output_dir,
+                stage="ClipSourcer",
+                error_type="RuntimeError",
+                details=outcome.reason or "No eligible clip was sourced after the scheduled attempts.",
+            )
+        elif outcome.status == "source_skipped":
+            labels = [PLATFORM_LABELS.get(platform, platform) for platform in platforms]
+            platform_text = ", ".join(labels)
+            send_email_alert(
+                app_name="ClipSourcer",
+                subject="Skip - ClipSourcer",
+                body=(
+                    "Publish Skip\n"
+                    "Stage: ClipSourcer\n"
+                    f"Scheduled for: {scheduled_for}\n"
+                    f"Platforms: {platform_text or 'none'}\n"
+                    f"Creator: {self._creator.get('display_name', 'unknown')}\n\n"
+                    "Details\n"
+                    f"{outcome.reason or 'No valid clip was sourced.'}\n"
+                ),
+                platform=labels[0] if len(labels) == 1 else "",
+            )
+        return outcome
 
-    def _run_once(self) -> SourcingCycleOutcome:
-        from common.run_state_store import load_stage_state
-        scheduler_state = load_stage_state(current_account(), "scheduler", "scheduler")
-
-        if not (isinstance(scheduler_state, dict) and scheduler_state.get("phase") == "scheduled"):
-            reason = "waiting for the scheduler to assign a slot"
+    def _run_once(self, run: dict[str, Any]) -> SourcingCycleOutcome:
+        if run["stage"] != "source":
+            reason = f"the run is not in its source stage (stage={run['stage']})"
             logger.info("Skipping sourcing cycle: %s.", reason)
             return SourcingCycleOutcome(status="skipped", reason=reason)
         attempts = self.config.source_attempts_per_slot
@@ -598,7 +506,7 @@ class ClipSourcerService:
                 break
             logger.info("Sourcing attempt %s/%s for the current scheduler slot.", attempt_number, attempts)
             try:
-                outcome = self._attempt_sourcing(scheduler_state)
+                outcome = self._attempt_sourcing()
             except Exception as error:
                 had_exception = True
                 logger.warning("Sourcing attempt %s/%s failed with an exception: %s", attempt_number, attempts, error)
@@ -614,17 +522,7 @@ class ClipSourcerService:
             + "; ".join(attempt_reasons)
         )
         if had_exception:
-            self._mark_scheduler_source_failed(
-                scheduler_state,
-                attempts=attempts,
-                reason=failure_reason,
-            )
             logger.info("ClipSourcer failed after %s attempts; ending this scheduler slot.", attempts)
             return SourcingCycleOutcome(status="source_failed", reason=failure_reason)
-        self._mark_scheduler_source_skipped(
-            scheduler_state,
-            attempts=attempts,
-            reason=failure_reason,
-        )
         logger.info("No valid clip was sourced after %s attempts; skipping this scheduler slot.", attempts)
         return SourcingCycleOutcome(status="source_skipped", reason=failure_reason)

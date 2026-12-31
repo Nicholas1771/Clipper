@@ -112,19 +112,19 @@ def source_retry_is_safe(run_id: str, account_id: str, platform: str) -> bool:
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT account_id, platforms, slot_key, status, execution_owner "
+                    "SELECT account_id, platforms, slot_key, stage, execution_owner "
                     "FROM clipper.clip_runs WHERE run_id=%s FOR UPDATE",
                     (run_id,),
                 )
                 row = cursor.fetchone()
                 if row is None:
                     return False
-                account, platforms, slot_key, status, owner = row
+                account, platforms, slot_key, stage, owner = row
                 if (
                     account != account_id
                     or platforms != [platform]
                     or not is_platform_run(slot_key)
-                    or status != "queued"
+                    or stage != "queued"
                     or owner is not None
                 ):
                     return False
@@ -138,46 +138,44 @@ def finalize_failed_platform_run(run_id: str, owner: str, *, dag_run_id: str | N
         raise ValueError("Invalid clip run identifier.")
     if not isinstance(owner, str) or not re.fullmatch(r"[a-f0-9]{64}", owner):
         raise ValueError("Invalid pipeline execution owner.")
+    from common.run_store import WORKING_STAGES
+
     connection = connect_state_db()
     try:
         with connection:
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT account_id, slot_key, status, execution_owner, stage FROM clipper.clip_runs "
+                    "SELECT account_id, slot_key, stage, execution_owner FROM clipper.clip_runs "
                     "WHERE run_id=%s FOR UPDATE",
                     (run_id,),
                 )
                 row = cursor.fetchone()
                 if row is None:
                     raise ValueError("Clip run does not exist.")
-                account, slot_key, status, existing_owner, stage = row
+                account, slot_key, stage, existing_owner = row
                 if not isinstance(account, str) or not ACCOUNT_ID_PATTERN.fullmatch(account):
                     raise RuntimeError("The pipeline run has an invalid account identifier.")
-                if is_platform_run(slot_key) and status == "queued" and existing_owner is None:
+                if is_platform_run(slot_key) and stage == "queued" and existing_owner is None:
                     # Never claimed, so nothing ran. Release it or it blocks every later slot for the account.
                     if dag_run_id != run_id and not slot_key.startswith("platform-adhoc-"):
                         return False
                     cursor.execute(
-                        "UPDATE clipper.clip_runs SET status='failed', error=%s, updated_at=now() "
-                        "WHERE run_id=%s AND status='queued' AND execution_owner IS NULL",
+                        "UPDATE clipper.clip_runs SET stage='failed', error=%s, updated_at=now() "
+                        "WHERE run_id=%s AND stage='queued' AND execution_owner IS NULL",
                         ("Airflow execution failed before the run was claimed.", run_id),
                     )
                     return cursor.rowcount == 1
-                if not is_platform_run(slot_key) or existing_owner != owner or status not in {"running", "publishing"}:
+                if not is_platform_run(slot_key) or existing_owner != owner or stage not in WORKING_STAGES:
                     return False
                 if not _platform_worker_units_inactive(account, run_id):
                     raise RuntimeError("The pipeline worker is still active; its run was not changed.")
-                final_status = (
-                    "success" if status == "publishing" and stage == "publisher_confirmed"
-                    else "publish_uncertain" if status == "publishing"
-                    else "failed"
-                )
                 cursor.execute(
-                    "UPDATE clipper.clip_runs SET status=%s, error=%s, updated_at=now() "
-                    "WHERE run_id=%s AND status=%s AND execution_owner=%s",
-                    (final_status, "Airflow execution failed after its worker stopped; inspect logs before recovery.",
-                     run_id, status, owner),
+                    "UPDATE clipper.clip_runs SET stage=%s, error=%s, updated_at=now() "
+                    "WHERE run_id=%s AND stage=%s AND execution_owner=%s",
+                    ("publish_uncertain" if stage == "publishing" else "failed",
+                     "Airflow execution failed after its worker stopped; inspect logs before recovery.",
+                     run_id, stage, owner),
                 )
                 if cursor.rowcount != 1:
                     raise RuntimeError("The pipeline run changed while finalizing its failed execution.")
@@ -491,10 +489,12 @@ def set_accounts_paused(account_ids: list[str], paused: bool, *, require_unpause
                 if require_unpaused and already_paused:
                     raise RuntimeError("Cannot restart an already stopped account; start it explicitly.")
                 if paused:
+                    from common.run_store import ACTIVE_STAGES
+
                     cursor.execute(
-                        "SELECT account_id, status FROM clipper.clip_runs "
-                        "WHERE account_id = ANY(%s) AND status IN ('queued', 'running', 'publishing') LIMIT 1",
-                        (account_ids,),
+                        "SELECT account_id, stage FROM clipper.clip_runs "
+                        "WHERE account_id = ANY(%s) AND stage = ANY(%s) LIMIT 1",
+                        (account_ids, list(ACTIVE_STAGES)),
                     )
                     active = cursor.fetchone()
                     if active:
@@ -553,7 +553,7 @@ def create_ad_hoc_clip_run(
                     raise RuntimeError(f"Account {account_id} is stopped; start it before requesting a clip.")
                 cursor.execute(
                     "INSERT INTO clipper.clip_runs "
-                    "(run_id, account_id, local_date, slot_key, slot_at, kind, status, "
+                    "(run_id, account_id, local_date, slot_key, slot_at, kind, stage, "
                     "platforms, creator_id, creator_name) "
                     "VALUES (%s, %s, %s, %s, %s, 'clip', 'queued', %s, %s, %s)",
                     (
@@ -580,8 +580,8 @@ def reset_queued_clip_run(run_id: str) -> bool:
         with connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE clipper.clip_runs SET status = 'pending', error = NULL, updated_at = now() "
-                    "WHERE run_id = %s AND status = 'queued'",
+                    "UPDATE clipper.clip_runs SET stage = 'pending', error = NULL, updated_at = now() "
+                    "WHERE run_id = %s AND stage = 'queued'",
                     (run_id,),
                 )
                 return cursor.rowcount == 1
@@ -599,9 +599,9 @@ def fail_unprepared_youtube_slots(account_id: str, error: str) -> int:
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "UPDATE clipper.clip_runs SET status = 'failed', stage = 'complete', error = %s, "
+                    "UPDATE clipper.clip_runs SET stage = 'failed', error = %s, "
                     "updated_at = now() WHERE account_id = %s AND slot_key LIKE 'youtube-%%' "
-                    "AND status IN ('pending', 'queued') AND execution_owner IS NULL AND slot_at <= now()",
+                    "AND stage IN ('pending', 'queued') AND execution_owner IS NULL AND slot_at <= now()",
                     (error[:2000], account_id),
                 )
                 return cursor.rowcount
@@ -622,35 +622,9 @@ def load_retention_days() -> dict[str, int]:
 def get_clip_run(run_id: str) -> dict[str, Any] | None:
     if not isinstance(run_id, str) or not re.fullmatch(r"[a-z0-9_-]{1,250}", run_id):
         raise ValueError("Invalid clip run identifier.")
-    connection = connect_state_db()
-    try:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT run_id, account_id, local_date::text, slot_key, slot_at, kind, status, "
-                "stage, platforms, creator_id, creator_name, queue_run_dir, error "
-                "FROM clipper.clip_runs WHERE run_id = %s",
-                (run_id,),
-            )
-            row = cursor.fetchone()
-    finally:
-        connection.close()
-    if row is None:
-        return None
-    return {
-        "run_id": row[0],
-        "account_id": row[1],
-        "local_date": row[2],
-        "slot_key": row[3],
-        "slot_at": row[4],
-        "kind": row[5],
-        "status": row[6],
-        "stage": row[7],
-        "platforms": row[8],
-        "creator_id": row[9],
-        "creator_name": row[10],
-        "queue_run_dir": row[11],
-        "error": row[12],
-    }
+    from common.run_store import get_run
+
+    return get_run(run_id)
 
 
 def get_next_scheduled_slot(account_id: str, now: datetime, *, platform: str) -> datetime | None:
@@ -667,7 +641,7 @@ def get_next_scheduled_slot(account_id: str, now: datetime, *, platform: str) ->
                 "SELECT min(slot_at) FROM clipper.clip_runs "
                 "WHERE account_id = %s AND local_date = %s AND slot_at > %s "
                 "AND slot_key LIKE %s "
-                "AND status IN ('pending', 'queued') "
+                "AND stage IN ('pending', 'queued') "
                 "AND platforms = jsonb_build_array(%s::text)",
                 (account_id, now.date(), now, platform + "-%", platform),
             )
@@ -680,58 +654,14 @@ def get_next_scheduled_slot(account_id: str, now: datetime, *, platform: str) ->
 def update_clip_run(
     run_id: str,
     *,
-    status: str | None = None,
     stage: str | None = None,
     queue_run_dir: str | None = None,
     error: str | None = None,
+    clip_id: str | None = None,
 ) -> None:
-    if status is not None and status not in {
-        "pending",
-        "queued",
-        "running",
-        "publishing",
-        "success",
-        "skipped",
-        "failed",
-        "publish_uncertain",
-    }:
-        raise ValueError("Invalid clip run status.")
-    if stage is not None and stage not in {
-        "planned",
-        "source",
-        "ai",
-        "editor",
-        "publisher",
-        "publisher_confirmed",
-        "complete",
-    }:
-        raise ValueError("Invalid clip run stage.")
-    assignments = ["updated_at = now()"]
-    values: list[Any] = []
-    for column, value in (
-        ("status", status),
-        ("stage", stage),
-        ("queue_run_dir", queue_run_dir),
-        ("error", error[:1000] if error else None),
-    ):
-        if value is not None:
-            assignments.append(f"{column} = %s")
-            values.append(value)
-    values.append(run_id)
-    connection = connect_state_db()
-    try:
-        with connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    "UPDATE clipper.clip_runs SET "
-                    + ", ".join(assignments)
-                    + " WHERE run_id = %s",
-                    values,
-                )
-                if cursor.rowcount != 1:
-                    raise ValueError("Clip run does not exist.")
-    finally:
-        connection.close()
+    from common.run_store import update_run
+
+    update_run(run_id, stage=stage, queue_run_dir=queue_run_dir, error=error, clip_id=clip_id)
 
 
 def _account_config(row: Any) -> dict[str, Any]:

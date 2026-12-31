@@ -50,7 +50,7 @@ class PlatformAirflowArgumentTests(unittest.TestCase):
         self.assertEqual("clip-run-id", run.call_args.args[0][4])
 
     def test_short_circuit_uses_clip_run_id(self) -> None:
-        with patch.object(platform_workflows, "get_clip_run", return_value={"status": "running", "stage": "ai"}) as get_run:
+        with patch.object(platform_workflows, "get_clip_run", return_value={"stage": "ai"}) as get_run:
             self.assertTrue(platform_workflows.needs_remaining_stages("clip-run-id"))
         get_run.assert_called_once_with("clip-run-id")
 

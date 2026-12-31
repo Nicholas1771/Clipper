@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from clipper_schedule_utils import account_configs, new_slots, selected_accounts
 from clipper_state import connect_state_db, lock_account_controls
 from clipscheduler.runner import ClipSchedulerRunner
+from common.run_store import ACTIVE_STAGES
 
 
 def regenerate_platform(selector: str, platform: str, now: datetime) -> list[dict]:
@@ -35,9 +36,9 @@ def regenerate_platform(selector: str, platform: str, now: datetime) -> list[dic
             with connection.cursor() as cursor:
                 lock_account_controls(cursor)
                 cursor.execute(
-                    "SELECT account_id, status FROM clipper.clip_runs "
-                    "WHERE account_id=ANY(%s) AND status IN ('queued','running','publishing') LIMIT 1",
-                    (accounts,),
+                    "SELECT account_id, stage FROM clipper.clip_runs "
+                    "WHERE account_id=ANY(%s) AND stage = ANY(%s) LIMIT 1",
+                    (accounts, list(ACTIVE_STAGES)),
                 )
                 active = cursor.fetchone()
                 if active:
@@ -61,7 +62,7 @@ def regenerate_platform(selector: str, platform: str, now: datetime) -> list[dic
                             or plan.get("day") != day.isoformat() or not isinstance(slots, list)):
                         raise RuntimeError("The stored platform plan has an invalid identity or shape.")
                     cursor.execute(
-                        "SELECT slot_key, slot_at, status, kind FROM clipper.clip_runs "
+                        "SELECT slot_key, slot_at, stage, kind FROM clipper.clip_runs "
                         "WHERE account_id=%s AND local_date=%s AND slot_key LIKE %s "
                         "ORDER BY slot_key FOR UPDATE",
                         (account, day, f"{platform}-%"),
@@ -82,7 +83,7 @@ def regenerate_platform(selector: str, platform: str, now: datetime) -> list[dic
                         slots[index]["slot_at"] = when.isoformat()
                         cursor.execute(
                             "UPDATE clipper.clip_runs SET slot_at=%s, updated_at=now() "
-                            "WHERE account_id=%s AND local_date=%s AND slot_key=%s AND status='pending'",
+                            "WHERE account_id=%s AND local_date=%s AND slot_key=%s AND stage='pending'",
                             (when, account, day, key),
                         )
                         if cursor.rowcount != 1:

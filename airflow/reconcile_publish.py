@@ -17,6 +17,7 @@ from clipper_state import (
     is_platform_run,
     lock_account_controls,
 )
+from common.run_store import ACTIVE_STAGES
 
 
 def _text(value: str, name: str, maximum: int) -> str:
@@ -59,7 +60,7 @@ def reconcile_publish(
                 if not account_is_paused(cursor, account_id):
                     raise RuntimeError("Pause the account before reconciling a publish.")
                 cursor.execute(
-                    "SELECT account_id, kind, status, slot_key FROM clipper.clip_runs "
+                    "SELECT account_id, kind, stage, slot_key, clip_id FROM clipper.clip_runs "
                     "WHERE run_id = %s FOR UPDATE",
                     (run_id,),
                 )
@@ -70,20 +71,13 @@ def reconcile_publish(
                 if is_platform_run(run[3]) and not _platform_worker_units_inactive(account_id, run_id):
                     raise RuntimeError("The pipeline worker is still active; no changes were made.")
                 cursor.execute(
-                    "SELECT run_id FROM clipper.clip_runs WHERE account_id = %s "
-                    "AND status IN ('queued', 'running', 'publishing') LIMIT 1",
-                    (account_id,),
+                    "SELECT run_id FROM clipper.clip_runs WHERE account_id = %s AND stage = ANY(%s) LIMIT 1",
+                    (account_id, list(ACTIVE_STAGES)),
                 )
                 if cursor.fetchone() is not None:
                     raise RuntimeError("The account still has active work; no changes were made.")
-                cursor.execute(
-                    "SELECT account_id, clip_id, confirmed_at FROM clipper.publish_intents "
-                    "WHERE run_id = %s FOR UPDATE",
-                    (run_id,),
-                )
-                intent = cursor.fetchone()
-                if intent is not None and (intent[0] != account_id or intent[1] != clip_id or intent[2] is not None):
-                    raise RuntimeError("The supplied clip does not match an unconfirmed publish intent.")
+                if run[4] is not None and run[4] != clip_id:
+                    raise RuntimeError("The supplied clip does not match the run's clip.")
                 cursor.execute(
                     "INSERT INTO clipper.publish_reconciliations "
                     "(run_id, account_id, clip_id, outcome, evidence, operator_name) "
@@ -96,16 +90,11 @@ def reconcile_publish(
                         "ON CONFLICT DO NOTHING",
                         (account_id, clip_id),
                     )
-                    if intent is not None:
-                        cursor.execute(
-                            "UPDATE clipper.publish_intents SET confirmed_at = now() WHERE run_id = %s",
-                            (run_id,),
-                        )
                 cursor.execute(
-                    "UPDATE clipper.clip_runs SET status = %s, stage = %s, error = %s, updated_at = now() "
-                    "WHERE run_id = %s AND status = 'publish_uncertain'",
-                    ("success" if outcome == "published" else "failed",
-                     "complete" if outcome == "published" else "publisher",
+                    "UPDATE clipper.clip_runs SET stage = %s, clip_id = %s, "
+                    "published_at = CASE WHEN %s THEN COALESCE(published_at, now()) ELSE published_at END, "
+                    "error = %s, updated_at = now() WHERE run_id = %s AND stage = 'publish_uncertain'",
+                    ("published" if outcome == "published" else "failed", clip_id, outcome == "published",
                      "Manually reconciled; see clipper.publish_reconciliations.", run_id),
                 )
                 if cursor.rowcount != 1:

@@ -37,7 +37,7 @@ def schedule_cutover(selector: str, now: datetime, *, allow_uncertain: bool = Fa
                     if existing_activation[0] is not None:
                         cursor.execute(
                             "SELECT run_id FROM clipper.clip_runs "
-                            "WHERE account_id=%s AND status='publish_uncertain' LIMIT 1",
+                            "WHERE account_id=%s AND stage='publish_uncertain' LIMIT 1",
                             (account,),
                         )
                         result.append({
@@ -50,7 +50,7 @@ def schedule_cutover(selector: str, now: datetime, *, allow_uncertain: bool = Fa
                     start = dates[account]
                     cursor.execute(
                         "SELECT run_id FROM clipper.clip_runs "
-                        "WHERE account_id=%s AND status='publish_uncertain' LIMIT 1",
+                        "WHERE account_id=%s AND stage='publish_uncertain' LIMIT 1",
                         (account,),
                     )
                     uncertain = cursor.fetchone()

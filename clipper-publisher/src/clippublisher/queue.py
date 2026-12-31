@@ -2,14 +2,11 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from clippublisher.config import AppConfig
 from clippublisher.models import QueueItem
-from common.job import current_account
-from common.run_state_store import load_queue_state, save_queue_state, save_stage_state
+from common import run_store
 
 
 def _read_manifest(manifest_path: Path) -> dict:
@@ -24,10 +21,6 @@ def _read_manifest(manifest_path: Path) -> dict:
 
 def _read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8").strip() if path.exists() else ""
-
-
-def _read_queue_state(run_dir: Path) -> dict:
-    return load_queue_state(current_account(), run_dir.name)
 
 
 def _ready_video_path(run_dir: Path) -> Path | None:
@@ -91,6 +84,7 @@ def build_queue_item(run_dir: Path, *, use_ai_summary: bool = False) -> QueueIte
 def discover_queue_items(config: AppConfig) -> list[QueueItem]:
     config.queue_dir.mkdir(parents=True, exist_ok=True)
 
+    runs = run_store.folder_runs()
     items: list[QueueItem] = []
     for child in sorted(config.queue_dir.iterdir(), key=lambda path: (path.stat().st_mtime, path.name), reverse=True):
         if not child.is_dir():
@@ -98,13 +92,7 @@ def discover_queue_items(config: AppConfig) -> list[QueueItem]:
         if child.name in {"processing", "Archive", "Test", "source"}:
             continue
 
-        state = _read_queue_state(child)
-        if not state:
-            continue
-        if state.get("phase") != "edited":
-            continue
-
-        if state.get("phase") == "edited" and not (child / "editor").exists():
+        if runs.get(child.name, {}).get("stage") != "publisher" or not (child / "editor").exists():
             continue
 
         item = build_queue_item(child)
@@ -128,59 +116,3 @@ def is_item_ready(path: Path, required_stability_seconds: int, *, now: float | N
             return False
 
     return stable_since + required_stability_seconds <= (time.time() if now is None else now)
-
-
-def claim_item(config: AppConfig, item: QueueItem) -> QueueItem:
-    # Claimed in place: flipping the phase hides the item from discovery, so it is never picked twice.
-    updated_run_dir = item.run_dir
-    new_manifest = item.manifest_path
-    new_video = item.video_path
-    account_id = current_account()
-    payload = load_queue_state(account_id, updated_run_dir.name)
-    payload["phase"] = "published"
-    payload["updated_at"] = time.time()
-    save_queue_state(account_id, updated_run_dir.name, "published", payload)
-
-    save_stage_state(
-        account_id,
-        updated_run_dir.name,
-        "publisher",
-        "claimed",
-        {
-            "phase": "publishing",
-            "updated_at": datetime.now(ZoneInfo(config.timezone_name)).isoformat(),
-            "run_dir": updated_run_dir.name,
-            "clip_id": item.clip_id,
-        },
-    )
-
-    update_scheduler_publish_state(config, "publishing")
-    return QueueItem(
-        run_dir=updated_run_dir,
-        manifest_path=new_manifest,
-        video_path=new_video,
-        clip_id=item.clip_id,
-        caption=item.caption,
-        author_handle=item.author_handle,
-        description=item.description,
-        youtube_title=item.youtube_title,
-        youtube_description=item.youtube_description,
-        transcript=item.transcript,
-    )
-
-
-def update_scheduler_publish_state(config: AppConfig, phase: str) -> None:
-    account_id = current_account()
-    now = datetime.now(ZoneInfo(config.timezone_name))
-    save_stage_state(
-        account_id,
-        "scheduler",
-        "scheduler",
-        phase,
-        {
-            "date": now.date().isoformat(),
-            "phase": phase,
-            "next_stage": "publish" if phase == "publishing" else "schedule_next",
-            "updated_at": now.isoformat(),
-        },
-    )

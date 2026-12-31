@@ -23,6 +23,7 @@ from clipscheduler.config import AppConfig
 from clipscheduler.runner import ClipSchedulerRunner
 from common.job import job
 from common.logging_utils import configure_app_logging
+from common.run_store import ACTIVE_STAGES, WORKING_STAGES
 from common.runtime import Runtime, load_runtime
 
 logger = logging.getLogger("clipper.airflow.platform_scheduler")
@@ -51,9 +52,9 @@ def existing_plan(account_id: str, platform: str, local_day: object) -> dict | N
 
 def expire_platform_slots(cursor: Any, account_id: str, platform: str, now: datetime) -> None:
     cursor.execute(
-        "UPDATE clipper.clip_runs SET status='skipped', stage='complete', "
+        "UPDATE clipper.clip_runs SET stage='skipped', "
         "error='Slot expired before Airflow could start it.', updated_at=now() "
-        "WHERE account_id=%s AND slot_key LIKE %s AND status IN ('pending','queued') "
+        "WHERE account_id=%s AND slot_key LIKE %s AND stage IN ('pending','queued') "
         "AND execution_owner IS NULL AND slot_at < %s",
         (account_id, f"{platform}-%", now - SLOT_GRACE),
     )
@@ -79,9 +80,9 @@ def release_stale_runs(account_id: str, now: datetime) -> None:
                 cursor.execute(
                     "SELECT run_id, execution_owner FROM clipper.clip_runs "
                     "WHERE account_id=%s AND updated_at < %s AND ("
-                    "(status IN ('running','publishing') AND execution_owner IS NOT NULL) "
-                    "OR (status='queued' AND execution_owner IS NULL AND slot_key LIKE 'platform-adhoc-%%'))",
-                    (account_id, now - STALE_RUN_AGE),
+                    "(stage = ANY(%s) AND execution_owner IS NOT NULL) "
+                    "OR (stage='queued' AND execution_owner IS NULL AND slot_key LIKE 'platform-adhoc-%%'))",
+                    (account_id, now - STALE_RUN_AGE, list(WORKING_STAGES)),
                 )
                 stale = cursor.fetchall()
     finally:
@@ -109,20 +110,20 @@ def dispatch_one(account_id: str, platform: str, now: datetime) -> list[dict[str
                     return []
                 expire_platform_slots(cursor, account_id, platform, now)
                 cursor.execute(
-                    "SELECT run_id, slot_key, status FROM clipper.clip_runs "
-                    "WHERE account_id=%s AND status IN ('queued','running','publishing') "
+                    "SELECT run_id, slot_key, stage FROM clipper.clip_runs "
+                    "WHERE account_id=%s AND stage = ANY(%s) "
                     "ORDER BY slot_at, run_id LIMIT 1",
-                    (account_id,),
+                    (account_id, list(ACTIVE_STAGES)),
                 )
                 active = cursor.fetchone()
                 if active:
-                    run_id, slot_key, status = active
-                    if status == "queued" and slot_key.startswith(f"{platform}-"):
+                    run_id, slot_key, stage = active
+                    if stage == "queued" and slot_key.startswith(f"{platform}-"):
                         return [{"run_id": run_id}]
                     return []
                 cursor.execute(
                     "SELECT run_id FROM clipper.clip_runs WHERE account_id=%s AND slot_key LIKE %s "
-                    "AND status='pending' AND slot_at <= %s AND slot_at >= %s "
+                    "AND stage='pending' AND slot_at <= %s AND slot_at >= %s "
                     "ORDER BY slot_at, run_id LIMIT 1 FOR UPDATE",
                     (account_id, prefix, now, now - SLOT_GRACE),
                 )
@@ -130,8 +131,8 @@ def dispatch_one(account_id: str, platform: str, now: datetime) -> list[dict[str
                 if row is None:
                     return []
                 cursor.execute(
-                    "UPDATE clipper.clip_runs SET status='queued', updated_at=now() "
-                    "WHERE run_id=%s AND status='pending'",
+                    "UPDATE clipper.clip_runs SET stage='queued', updated_at=now() "
+                    "WHERE run_id=%s AND stage='pending'",
                     (row[0],),
                 )
                 if cursor.rowcount != 1:

@@ -16,7 +16,7 @@ def send_schedule_email(account_id: str, platform: str, now: datetime) -> None:
         try:
             with connection, connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT slot_at, status, creator_name FROM clipper.clip_runs "
+                    "SELECT slot_at, stage, creator_name FROM clipper.clip_runs "
                     "WHERE account_id=%s AND local_date=%s AND slot_key LIKE %s ORDER BY slot_at, slot_key",
                     (account_id, now.date(), f"{platform}-%"),
                 )
@@ -26,8 +26,8 @@ def send_schedule_email(account_id: str, platform: str, now: datetime) -> None:
         lines = ["Info", f"Account: {account_id}", f"Platform: {platform}", f"Date: {now.date()}", "", "Schedule"]
         lines.extend(
             f"Post {index}: {format_schedule_time(when.astimezone(now.tzinfo))} | "
-            f"{creator or 'Unassigned'} | {status}"
-            for index, (when, status, creator) in enumerate(rows, 1)
+            f"{creator or 'Unassigned'} | {stage}"
+            for index, (when, stage, creator) in enumerate(rows, 1)
         )
         if not rows:
             lines.append("No scheduled slots.")

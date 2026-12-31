@@ -30,12 +30,10 @@ class PublishTrackingTests(unittest.TestCase):
         config.media_base_url = "https://media.example"
         self.runner = publisher.QueuePublisherRunner(config)
 
-    def test_requires_tracking_before_claiming_or_publishing(self):
-        with mock.patch.object(publisher, "claim_item") as claim, \
-             mock.patch.object(publisher, "publish_to_instagram") as publish:
+    def test_requires_tracking_before_publishing(self):
+        with mock.patch.object(publisher, "publish_to_instagram") as publish:
             with self.assertRaisesRegex(RuntimeError, "Airflow-owned"):
                 self.runner.process_one_ready_item()
-        claim.assert_not_called()
         publish.assert_not_called()
 
     def test_failed_intent_prevents_external_publish(self):
@@ -49,7 +47,6 @@ class PublishTrackingTests(unittest.TestCase):
 
         with mock.patch.object(publisher, "resolve_publish_access_token", return_value="token"), \
              mock.patch.object(publisher, "publish_to_instagram", side_effect=publish), \
-             mock.patch.object(publisher, "record_post"), \
              mock.patch.object(publisher, "send_email_alert"), \
              mock.patch.object(publisher, "config_for_run", side_effect=lambda config, run_dir: config), \
              self.assertLogs(publisher.logger, level="ERROR"):
@@ -72,7 +69,6 @@ class PublishTrackingTests(unittest.TestCase):
 
         with mock.patch.object(publisher, "resolve_publish_access_token", return_value="token"), \
              mock.patch.object(publisher, "publish_to_instagram", side_effect=publish), \
-             mock.patch.object(publisher, "record_post"), \
              mock.patch.object(publisher, "send_posted_alert"), \
              mock.patch.object(publisher, "posted_alert_details", return_value=""), \
              mock.patch.object(publisher, "config_for_run", side_effect=lambda config, run_dir: config):

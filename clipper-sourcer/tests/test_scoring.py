@@ -7,7 +7,6 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from zoneinfo import ZoneInfo
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = APP_ROOT / "src"
@@ -80,31 +79,16 @@ def build_config(root: Path, **overrides: object) -> AppConfig:
 
 
 def install_postgres_state(test_case: unittest.TestCase) -> None:
-    from common import run_state_store
+    from common import run_store
 
-    test_case.queue_states = {}
-    test_case.stage_states = {
-        ("scheduler", "scheduler"): {"platforms": ["instagram"]},
+    test_case.run_row = {
+        "run_id": "sample-instagram-000", "account_id": "sample", "stage": "source", "platforms": ["instagram"],
+        "creator_id": "", "creator_name": "", "slot_at": datetime.now(timezone.utc),
     }
-    test_case.enterContext(job("sample"))
+    test_case.enterContext(job("sample", run_id="sample-instagram-000"))
+    test_case.enterContext(patch.object(run_store, "current_run", side_effect=lambda: dict(test_case.run_row)))
     test_case.enterContext(patch.object(
-        run_state_store, "load_queue_state",
-        side_effect=lambda _account, run_id: dict(test_case.queue_states.get(run_id, {})),
-    ))
-    test_case.enterContext(patch.object(
-        run_state_store, "save_queue_state",
-        side_effect=lambda _account, run_id, phase, payload:
-            test_case.queue_states.update({run_id: {**payload, "phase": phase}}),
-    ))
-    test_case.enterContext(patch.object(
-        run_state_store, "load_stage_state",
-        side_effect=lambda _account, run_id, stage:
-            dict(test_case.stage_states.get((run_id, stage), {})),
-    ))
-    test_case.enterContext(patch.object(
-        run_state_store, "save_stage_state",
-        side_effect=lambda _account, run_id, stage, status, payload:
-            test_case.stage_states.update({(run_id, stage): {**payload, "status": status}}),
+        run_store, "update_run", side_effect=lambda _run_id, **changes: test_case.run_row.update(changes),
     ))
 
 
@@ -173,8 +157,7 @@ class ServiceTests(unittest.TestCase):
             patch("clipsourcer.service.candidate_store.load_candidate_cache", side_effect=lambda *_: self.cache_payload),
             patch("clipsourcer.service.candidate_store.save_candidate_cache", side_effect=save),
             patch("clipsourcer.service.load_seen_ids", return_value=set()),
-            patch("clipsourcer.service.record_post"),
-            patch("clipsourcer.service.record_stage_failure"),
+            patch("clipsourcer.service.send_scheduled_failure_alert"),
             patch("clipsourcer.service.send_email_alert"),
         )
         self.mocks = {}
@@ -183,10 +166,7 @@ class ServiceTests(unittest.TestCase):
             self.addCleanup(item.stop)
 
     def schedule_slot(self) -> None:
-        self.stage_states[("scheduler", "scheduler")] = {"platforms": ["instagram"], "phase": "scheduled"}
-
-    def slot_phase(self) -> str:
-        return self.stage_states[("scheduler", "scheduler")]["phase"]
+        self.run_row["stage"] = "source"
 
     def test_failed_cached_download_is_removed_without_marking_seen(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -223,12 +203,11 @@ class ServiceTests(unittest.TestCase):
             }
             service = ClipSourcerService(config, fetch_items=lambda _config: [item])
             self.schedule_slot()
-            with patch("clipsourcer.service.write_queue_state", side_effect=OSError("disk failure")):
+            with patch("clipsourcer.service.write_manifest", side_effect=OSError("disk failure")):
                 outcome = service.run_once()
             self.assertEqual("source_failed", outcome.status)
             self.assertIn("disk failure", outcome.reason)
-            self.assertEqual("source_failed", self.slot_phase())
-            self.mocks["record_stage_failure"].assert_called_once()
+            self.mocks["send_scheduled_failure_alert"].assert_called_once()
             self.mocks["send_email_alert"].assert_not_called()
             self.assertEqual([], self.cache_payload["items"])
             self.assertEqual({"queue-failed"}, service._load_attempted_candidates())
@@ -350,10 +329,11 @@ class ServiceTests(unittest.TestCase):
             captured.output[0],
         )
 
-    def test_without_scheduler_marker_sourcing_waits(self) -> None:
+    def test_sourcing_waits_unless_the_run_is_in_its_source_stage(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             service = ClipSourcerService(build_config(root))
+            self.run_row["stage"] = "ai"
             with patch.object(service, "fetch_items") as fetch:
                 outcome = service.run_once()
             self.assertEqual(outcome.status, "skipped")
@@ -363,25 +343,12 @@ class ServiceTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             config = build_config(root)
-            scheduler_state = {
-                "date": datetime.now(ZoneInfo("America/New_York")).date().isoformat(),
-                "phase": "scheduled",
-                "scheduled_for": datetime.now(ZoneInfo("America/New_York")).isoformat(),
-                "platforms": ["instagram"],
-                "slot_index": 2,
-                "completed_slots": 2,
-            }
-            self.stage_states[("scheduler", "scheduler")].update(scheduler_state)
 
             service = ClipSourcerService(config, fetch_items=lambda _config: [])
             with patch("clipsourcer.service.send_email_alert", return_value=True) as email:
                 outcome = service.run_once()
 
             self.assertEqual("source_skipped", outcome.status)
-            payload = self.stage_states[("scheduler", "scheduler")]
-            self.assertEqual("source_skipped", payload["phase"])
-            self.assertEqual(3, payload["source_attempts"])
-            self.assertIn("No eligible clip was sourced after 3 attempts", payload["source_skip_reason"])
             self.assertEqual(1, email.call_count)
             self.assertEqual("Skip - ClipSourcer", email.call_args.kwargs["subject"])
             self.assertIn("No eligible clip was sourced after 3 attempts", email.call_args.kwargs["body"])
@@ -434,7 +401,6 @@ class ServiceTests(unittest.TestCase):
             self.schedule_slot()
             with self.assertLogs("clipsourcer.service", level="INFO") as fresh_logs:
                 outcome = service.run_once()
-            self.assertEqual("source_consumed", self.slot_phase())
 
             self.assertTrue(any("Candidate cache size at sourcing start: 0" in line for line in fresh_logs.output))
             self.assertTrue(any("Candidate source: search;" in line for line in fresh_logs.output))

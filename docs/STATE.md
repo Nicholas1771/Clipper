@@ -24,7 +24,8 @@ sudo -u postgres psql -d clipper_state
 | `common/settings.py` | `load_settings()` (database) and `load_secrets()` (SSM) |
 | `airflow/clipper_state.py` | Account registry and validation, run claims and status changes |
 | `common/job.py` | Current account and run ID, used by stores and alerts |
-| `common/*_store.py` | One store per state area: queue and stage, seen, candidates, replay, credentials, reporting |
+| `common/run_store.py` | Run rows: stages and shared reads and updates |
+| `common/*_store.py` | One store per other state area: seen, candidates, replay, credentials, reporting |
 
 ## Changing configuration
 
@@ -102,12 +103,9 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 
 | Table | Key | Contents |
 |---|---|---|
-| `clip_runs` | `run_id`; unique `(account_id, local_date, slot_key)` | `slot_at`, `kind`, `status`, `stage`, `platforms`, `creator_id`, `creator_name`, `queue_run_dir`, `error`, `execution_owner` |
+| `clip_runs` | `run_id`; unique `(account_id, local_date, slot_key)` | Everything about a run: `slot_at`, `kind`, [`stage`](PIPELINE.md#runs), `platforms`, `creator_id`, `creator_name`, `queue_run_dir`, `clip_id`, `media_id`, `post_url`, `published_at`, `error`, `execution_owner` |
 | `platform_daily_plans` | `account_id`, `platform`, `local_date` | `timezone_name`, `plan` |
-| `run_queue_state` | `account_id`, `run_dir` | Queue `phase` and `payload`, including the creator snapshot |
-| `run_stage_state` | `account_id`, `run_id`, `stage` | Stage `status` and `payload` |
 | `seen_history` | `account_id`, `clip_id` | Published clips |
-| `publish_intents` | `run_id` | Clip recorded before upload; `confirmed_at` after |
 | `publish_reconciliations` | `run_id` | Operator evidence for uncertain publishes |
 | `youtube_replay_state` | `account_id` | `plan_payload`, `history_payload` |
 | `attempted_candidates` | `account_id`, `creator_id`, `clip_id` | Clips already tried |
@@ -121,7 +119,6 @@ The candidate tables reference `account_creator`, so removing a creator removes 
 |---|---|
 | `reporting_apify` | Search usage (`results` is successful pages; the name predates Litescrape) |
 | `reporting_gemini` | Gemini calls, tokens and cost |
-| `reporting_posts` | Post outcomes |
 | `eod_top_posts` | Monthly top posts and view counts |
 | `retention_policies` | Cleanup periods, see [DAGS.md](DAGS.md#clipper_cleanup) |
 | `fixed_costs` | Daily costs not metered per call, for the [dashboard](DASHBOARD.md) |

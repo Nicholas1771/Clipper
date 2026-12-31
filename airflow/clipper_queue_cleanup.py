@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "clipper-common" / "src"))
 
 from clipper_state import active_accounts, connect_state_db, load_retention_days
-from common.run_state_store import load_stage_state
+from common.run_store import ACTIVE_STAGES, folder_runs
 from common.runtime import load_runtime
 
 logger = logging.getLogger(__name__)
@@ -81,8 +81,8 @@ def _unresolved_runs(account: str) -> set[str]:
         with connection, connection.cursor() as cursor:
             cursor.execute(
                 "SELECT queue_run_dir FROM clipper.clip_runs WHERE account_id = %s AND queue_run_dir IS NOT NULL "
-                "AND status IN ('pending', 'queued', 'running', 'publishing', 'publish_uncertain')",
-                (account,),
+                "AND stage = ANY(%s)",
+                (account, ["pending", *ACTIVE_STAGES, "publish_uncertain"]),
             )
             return {Path(row[0]).name for row in cursor.fetchall()}
     finally:
@@ -104,17 +104,12 @@ def _subdirectories(folder: Path) -> list[Path]:
     return sorted(path for path in folder.iterdir() if path.is_dir() and not path.is_symlink())
 
 
-def _published_at(account: str, run: Path) -> datetime | None:
-    state = load_stage_state(account, run.name, "publisher")
-    if state.get("phase") != "published" or state.get("status") != "success":
-        return None
-    published = state.get("published_at")
-    timestamp = datetime.fromisoformat(
-        (published.get("instagram") if isinstance(published, dict) else None) or state["updated_at"]
-    )
-    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
-        raise ValueError(f"Publish timestamp is not timezone-aware: {run}")
-    return timestamp
+def _published_at(account: str) -> dict[str, datetime]:
+    """When each published run's queue folder was posted."""
+    return {
+        name: run["published_at"] for name, run in folder_runs(account).items()
+        if run["stage"] == "published" and run["published_at"] is not None
+    }
 
 
 def _remove_file(path: Path) -> int:
@@ -132,11 +127,12 @@ def remove_published_videos(
     archive = _check_queue(queue, now)
     protected, latest = _replay_boundary(queue, account)
     cutoff = now - timedelta(days=keep_days)
+    published = _published_at(account)
     files = size = 0
     for run in _subdirectories(archive):
         if run in protected:
             continue
-        timestamp = _published_at(account, run)
+        timestamp = published.get(run.name)
         if timestamp is None or timestamp > cutoff or timestamp.astimezone(tz).date() > latest:
             continue
         for folder in ("source", "editor"):
@@ -157,9 +153,10 @@ def remove_published_videos(
 def remove_frame_images(queue: Path, account: str, *, now: datetime, keep_days: int) -> tuple[int, int]:
     archive = _check_queue(queue, now)
     cutoff = now - timedelta(days=keep_days)
+    published = _published_at(account)
     files = size = 0
     for run in _subdirectories(archive):
-        timestamp = _published_at(account, run)
+        timestamp = published.get(run.name)
         if timestamp is None or timestamp > cutoff:
             continue
         for image in sorted(run.rglob("*")):
@@ -176,6 +173,7 @@ def remove_unfinished_runs(
     _check_queue(queue, now)
     cutoff = now - timedelta(days=keep_days)
     unresolved = _unresolved_runs(account)
+    published = {name for name, run in folder_runs(account).items() if run["stage"] == "published"}
     candidates = _subdirectories(queue)
     if (queue / "processing").is_dir():
         candidates += _subdirectories(queue / "processing")
@@ -186,7 +184,7 @@ def remove_unfinished_runs(
             continue
         if datetime.strptime(match[1], "%Y%m%d_%H%M%S").replace(tzinfo=tz) > cutoff:
             continue
-        if load_stage_state(account, run.name, "publisher").get("phase") == "published":
+        if run.name in published:
             continue
         length = sum(path.stat().st_size for path in run.rglob("*") if path.is_file() and not path.is_symlink())
         shutil.rmtree(run)

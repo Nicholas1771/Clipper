@@ -27,11 +27,11 @@ class BrandingAdmissionTests(unittest.TestCase):
         def save(account, creator, payload):
             self.caches[(account, creator)] = payload
 
-        self.enterContext(job("sample"))
-        queue_state_writer = patch("common.run_state_store.save_queue_state")
-        queue_state_mock = queue_state_writer.start()
-        self.addCleanup(queue_state_writer.stop)
-        self.queue_state_writer = queue_state_mock
+        self.enterContext(job("sample", run_id="sample-instagram-000"))
+        run = {
+            "run_id": "sample-instagram-000", "stage": "source", "creator_id": "navaeh", "creator_name": "Nevaeh",
+            "platforms": ["instagram"], "slot_at": datetime.now(timezone.utc),
+        }
         patches = (
             patch("clipsourcer.service.candidate_store.load_attempted_ids",
                   side_effect=lambda account, creator: set(self.attempted.get((account, creator), set()))),
@@ -40,13 +40,7 @@ class BrandingAdmissionTests(unittest.TestCase):
                   side_effect=lambda account, creator: self.caches.get((account, creator))),
             patch("clipsourcer.service.candidate_store.save_candidate_cache", side_effect=save),
             patch("clipsourcer.service.load_seen_ids", return_value=set()),
-            patch("clipsourcer.service.record_post"),
-            patch("common.run_state_store.load_stage_state", return_value={
-                "phase": "scheduled", "creator": "navaeh", "creator_name": "Nevaeh",
-                "scheduled_for": "2026-10-17T19:00:00-04:00", "platforms": ["instagram"],
-                "airflow_run_id": "sample-instagram-000",
-            }),
-            patch("common.run_state_store.save_stage_state"),
+            patch("common.run_store.current_run", return_value=run),
         )
         for item in patches:
             item.start()
@@ -79,7 +73,7 @@ class BrandingAdmissionTests(unittest.TestCase):
 
         service.fetch_items = lambda config: [self.candidate(name).raw_payload for name in names]
         with patch("clipsourcer.service.download_video_file", side_effect=download):
-            outcome = service._attempt_sourcing({})
+            outcome = service._attempt_sourcing()
         return outcome, downloaded
 
     def test_screening_stops_at_the_first_branded_clip(self):
@@ -145,7 +139,7 @@ class BrandingAdmissionTests(unittest.TestCase):
             service.config = replace(service.config, require_source_kick_branding=True)
             self.assertNotEqual(before, service._candidate_cache_scope())
 
-    def test_scheduled_creator_is_screened_and_snapshotted(self):
+    def test_scheduled_creator_is_screened(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             creators = (
@@ -176,10 +170,6 @@ class BrandingAdmissionTests(unittest.TestCase):
             self.assertEqual(fetched, ["nevaehakira"])
             self.assertNotEqual(outcome.result.downloaded_video_path.stem, "bad")
             self.assertNotIn("bad", [item["id"] for item in self.caches[("sample", "navaeh")]["items"]])
-            payload = self.queue_state_writer.call_args.args[3]
-            self.assertEqual(payload["creator_snapshot"]["name"], "navaeh")
-            self.assertEqual(payload["creator_snapshot"]["display_name"], "Nevaeh")
-            self.assertEqual(payload["run_reporting"]["airflow_run_id"], "sample-instagram-000")
             run_dir = outcome.result.manifest_path.parent.parent
             self.assertFalse((run_dir / "queue_state.json").exists())
             self.assertFalse((run_dir / "creator.json").exists())

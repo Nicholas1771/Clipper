@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from common.creators import config_for_run, read_creator
+from common.creators import config_for_run
 
 import json
 import logging
 import shutil
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -13,15 +12,16 @@ from zoneinfo import ZoneInfo
 
 from clippublisher.config import AppConfig
 from clippublisher.models import QueueItem
+from common import run_store
 from common.alerts import render_alert_html, send_email_alert
 from clippublisher.instagram_client import publish_to_instagram
 from clippublisher.media_storage import validate_instagram_media
-from clippublisher.queue import claim_item, discover_queue_items, is_item_ready, update_scheduler_publish_state
+from clippublisher.queue import discover_queue_items, is_item_ready
 from clippublisher.youtube_client import is_configured as youtube_is_configured, publish_to_youtube
-from common.job import current_account, current_job
-from common.platforms import INSTAGRAM, PLATFORM_LABELS, YOUTUBE, read_slot_platforms
+from common.job import current_job
+from common.platforms import INSTAGRAM, PLATFORM_LABELS, YOUTUBE
 from clippublisher.token_manager import InstagramTokenError, resolve_publish_access_token
-from common.reporting import publish_usage_details, read_run_reporting, record_post
+from common.reporting import publish_usage_details
 from common.gemini_usage import gemini_usage
 
 
@@ -74,9 +74,14 @@ def original_title(manifest_path: Path, fallback: str = "") -> str:
     return fallback
 
 
+def creator_name_for(run_dir: Path) -> str:
+    run = run_store.run_for_folder(run_dir)
+    return str(run["creator_name"] or "") if run else ""
+
+
 def alert_details(config: AppConfig, item: Any) -> str:
     return (
-        f"Creator: {read_creator(item.run_dir).get('display_name') or getattr(config, 'streamer_hashtag', '') or 'unknown (legacy item)'}\n"
+        f"Creator: {creator_name_for(item.run_dir) or 'unknown'}\n"
         f"Author: @{item.author_handle}\n"
         f"Next scheduled run: {next_run_text(config.queue_dir, config.timezone_name)}\n"
         f"{publish_usage_details(config.queue_dir, item.run_dir)}"
@@ -111,16 +116,15 @@ def posted_alert_details(config: AppConfig, item: QueueItem, *, replay: bool = F
     search = next((line for line in lines if line.startswith("Search requests: ")), "Search requests: unknown")
     cache = next((line.partition(": ")[2] for line in lines if line.startswith("Search cache count: ")), "unknown")
     try:
-        metadata = read_run_reporting(item.run_dir)
-        run_id = metadata.get("run_id") or f"clip:{item.run_dir.name}"
-        ai = gemini_usage(config.queue_dir, run_id=run_id)
+        run = run_store.run_for_folder(item.run_dir)
+        ai = gemini_usage(config.queue_dir, run_id=run["run_id"] if run else f"clip:{item.run_dir.name}")
         ai_count = str(len(ai.rows)) if ai.rows else "unknown (no recorded usage)"
     except Exception:
         logger.exception("Could not read AI usage for success alert %s.", item.clip_id)
         ai_count = "unknown (usage journal could not be read)"
     return (
         f"Info\n"
-        f"Creator: {read_creator(item.run_dir).get('display_name') or getattr(config, 'streamer_hashtag', '') or 'unknown (legacy item)'}\n"
+        f"Creator: {creator_name_for(item.run_dir) or 'unknown'}\n"
         f"Cached Clip Count: {cache}\n"
         f"Next scheduled run: {next_run_text(config.queue_dir, config.timezone_name, replay=replay)}\n\n"
         f"Source\n"
@@ -140,16 +144,8 @@ def posted_alert_html(body: str) -> str:
     return render_alert_html(body)
 
 
-def alert_subject(config: AppConfig, clip_id: str, outcome: str) -> str:
-    from common.run_state_store import load_stage_state
-    state = load_stage_state(current_account(), "scheduler", "scheduler")
-    position = ""
-    if isinstance(state, dict):
-        slot_index = state.get("slot_index")
-        total = state.get("total_slots") or len(state.get("slots") or [])
-        if isinstance(slot_index, int) and slot_index >= 0 and total:
-            position = f" [{slot_index + 1}/{total}]"
-    return f"{outcome}{position}" if outcome == "Success" else f"{outcome}{position} - {clip_id}"
+def alert_subject(clip_id: str, outcome: str) -> str:
+    return outcome if outcome == "Success" else f"{outcome} - {clip_id}"
 
 
 def send_posted_alert(*, clip_id: str, author_handle: str, platform: str = INSTAGRAM, publish_result: dict[str, Any] | None = None, details: str = "", title: str = "", subject: str | None = None) -> None:
@@ -176,8 +172,7 @@ class QueuePublisherRunner:
         self.config = config
         self._base_config = config
 
-    def _shared_slot_platforms(self) -> list[str]:
-        platforms = read_slot_platforms(self.config.queue_dir)
+    def _shared_slot_platforms(self, platforms: list[str]) -> list[str]:
         if self.config.youtube_selection_mode == INSTAGRAM_TOP and YOUTUBE in platforms:
             # YouTube is fed only by the separate replay plan in this mode, never by the shared queue.
             logger.info("Ranked YouTube sourcing: the shared queue item will not be uploaded to YouTube.")
@@ -199,16 +194,10 @@ class QueuePublisherRunner:
         logger.info("Archived published clip %s to %s.", run_dir.name, destination)
         return destination
 
-    def _quarantine_failed_item(self, claimed: Any, error: Exception) -> None:
+    def _quarantine_failed_item(self, claimed: Any) -> None:
         """A publish is attempted exactly once: park the failed item so it is never retried."""
         run_dir = claimed.run_dir
         try:
-            from common.run_state_store import save_stage_state
-            save_stage_state(current_account(), run_dir.name, "publisher", "error", {
-                "phase": "failed",
-                "error": str(error),
-                "updated_at": datetime.now(ZoneInfo(self.config.timezone_name)).isoformat(),
-            })
             archive_dir = self.config.queue_dir / "Archive"
             archive_dir.mkdir(parents=True, exist_ok=True)
             destination = archive_dir / f"{run_dir.name}_failed"
@@ -226,57 +215,12 @@ class QueuePublisherRunner:
         on_publish_started: Callable[[], None] | None = None,
         on_publish_confirmed: Callable[[], None] | None = None,
     ) -> None:
-        try:
-            self._publish_claimed_item(
-                claimed, platforms, instagram_access_token,
-                on_publish_started=on_publish_started, on_publish_confirmed=on_publish_confirmed,
-            )
-        except InstagramTokenError:
-            self._release_claim_after_auth_failure(claimed)
-            raise
-        except Exception:
-            update_scheduler_publish_state(self.config, "publish_failed")
-            raise
-        update_scheduler_publish_state(self.config, "published")
-
-    def _release_claim_after_auth_failure(self, claimed: Any) -> None:
-        from common.run_state_store import load_queue_state, save_queue_state, save_stage_state
-        account = current_account()
-        queue_state = load_queue_state(account, claimed.run_dir.name)
-        queue_state.update({"phase": "edited", "updated_at": time.time()})
-        save_queue_state(account, claimed.run_dir.name, "edited", queue_state)
-        save_stage_state(account, claimed.run_dir.name, "publisher", "blocked_invalid_token", {
-            "phase": "edited",
-            "status": "blocked_invalid_token",
-            "updated_at": datetime.now(ZoneInfo(self.config.timezone_name)).isoformat(),
-            "run_dir": claimed.run_dir.name,
-            "clip_id": claimed.clip_id,
-        })
-
-        from common.run_state_store import load_stage_state, save_stage_state
-        scheduler_state = load_stage_state(account, "scheduler", "scheduler")
-        if isinstance(scheduler_state, dict):
-            scheduler_state.update({
-                "phase": "edited",
-                "next_stage": "publish",
-                "updated_at": datetime.now(ZoneInfo(self.config.timezone_name)).isoformat(),
-            })
-            save_stage_state(account, "scheduler", "scheduler", "edited", scheduler_state)
-
-    def _publish_claimed_item(
-        self, claimed: Any, platforms: list[str], instagram_access_token: str, *,
-        on_publish_started: Callable[[], None] | None = None,
-        on_publish_confirmed: Callable[[], None] | None = None,
-    ) -> None:
         """Attempt each assigned platform once, independently. Raises only if every attempted platform failed."""
         self.config = config_for_run(self._base_config, claimed.run_dir)
-        creator_name = str(read_creator(claimed.run_dir).get("display_name") or "")
-        metadata = read_run_reporting(claimed.run_dir)
-        from common.run_state_store import load_stage_state
-        state = load_stage_state(current_account(), "scheduler", "scheduler")
-        scheduled_for = metadata.get("scheduled_for") or state.get("scheduled_for") or datetime.now(ZoneInfo(self.config.timezone_name)).isoformat()
+        run = run_store.current_run()
+        creator_name = str(run["creator_name"] or "")
+        scheduled_for = run["slot_at"].astimezone(ZoneInfo(self.config.timezone_name)).isoformat()
         results: dict[str, Any] = {}
-        published_at: dict[str, str] = {}
         failures: dict[str, Exception] = {}
         skipped: list[str] = []
         for platform in platforms:
@@ -294,7 +238,6 @@ class QueuePublisherRunner:
                     if not youtube_is_configured(self.config):
                         logger.warning("YouTube is assigned to %s but not configured (credentials or token file missing); skipping.", claimed.run_dir.name)
                         skipped.append(platform)
-                        record_post(self.config.queue_dir, scheduled_for, [platform], "skipped", "YouTube is not configured", creator=creator_name)
                         continue
                     callbacks = {}
                     if on_publish_started is not None:
@@ -304,15 +247,17 @@ class QueuePublisherRunner:
                     results[platform] = publish_to_youtube(self.config, claimed, **callbacks)
                 else:
                     continue
-                published_at[platform] = datetime.now(ZoneInfo(self.config.timezone_name)).isoformat()
-                record_post(self.config.queue_dir, scheduled_for, [platform], "published", claimed.clip_id, creator=creator_name)
+                result = results[platform] if isinstance(results[platform], dict) else {}
+                run_store.save_post(
+                    run["run_id"], str(result.get("id") or ""), str(result.get("url") or ""),
+                    datetime.now(timezone.utc),
+                )
                 logger.info("%s publish response for %s: %s", PLATFORM_LABELS.get(platform, platform), claimed.run_dir.name, results[platform])
             except Exception as error:
                 if isinstance(error, InstagramTokenError):
                     raise
                 failures[platform] = error
                 logger.exception("%s publish failed for %s: %s", PLATFORM_LABELS.get(platform, platform), claimed.run_dir.name, error)
-                record_post(self.config.queue_dir, scheduled_for, [platform], "failed", str(error), creator=creator_name)
 
         if not results:
             no_publish_error = next(iter(failures.values()), RuntimeError("No assigned platform completed a publish."))
@@ -347,26 +292,15 @@ class QueuePublisherRunner:
             email_platform = PLATFORM_LABELS.get(platforms[0], platforms[0]) if len(platforms) == 1 else ""
             send_email_alert(
                 app_name="ClipPublisher",
-                subject=alert_subject(self.config, claimed.clip_id, "Fail"),
+                subject=alert_subject(claimed.clip_id, "Fail"),
                 body=failure_body,
                 html_body=render_alert_html(failure_body, section_titles={"Publish Failure", "Error"}),
                 platform=email_platform,
             )
             setattr(no_publish_error, "_clipper_alert_sent", True)
-            self._quarantine_failed_item(claimed, no_publish_error)
+            self._quarantine_failed_item(claimed)
             raise no_publish_error
 
-        from common.run_state_store import save_stage_state
-        account = current_account()
-        save_stage_state(account, claimed.run_dir.name, "publisher",
-                         "partial" if failures else "success" if results else "skipped", {
-            "phase": "published",
-            "result": results.get(INSTAGRAM) if len(results) == 1 and INSTAGRAM in results else results,
-            "errors": {name: str(error) for name, error in failures.items()},
-            "skipped": skipped,
-            "published_at": published_at,
-            "updated_at": datetime.now(ZoneInfo(self.config.timezone_name)).isoformat(),
-        })
         for platform, result in results.items():
             try:
                 send_posted_alert(
@@ -375,7 +309,7 @@ class QueuePublisherRunner:
                     platform=platform,
                     publish_result=result,
                     details=posted_alert_details(self.config, claimed),
-                    subject=alert_subject(self.config, claimed.clip_id, "Success"),
+                    subject=alert_subject(claimed.clip_id, "Success"),
                 )
             except Exception:
                 logger.exception("Could not send %s success alert for %s.", platform, claimed.clip_id)
@@ -406,23 +340,21 @@ class QueuePublisherRunner:
 
         item = ready_items[0]
         publish_config = config_for_run(self._base_config, item.run_dir)
-        # Capture the slot's platforms before publishing updates its scheduler state.
+        platforms = run_store.current_run()["platforms"]
         if direct_youtube:
-            platforms = read_slot_platforms(self.config.queue_dir)
             if platforms != [YOUTUBE]:
                 raise ValueError("A direct YouTube publish requires a YouTube-only slot.")
         else:
-            platforms = self._shared_slot_platforms()
+            platforms = self._shared_slot_platforms(platforms)
         if len(platforms) != 1:
             raise ValueError("Airflow publication tracking requires exactly one platform.")
         if INSTAGRAM in platforms:
             validate_instagram_media(publish_config)
         instagram_access_token = resolve_publish_access_token(publish_config) if INSTAGRAM in platforms else ""
-        claimed = claim_item(self.config, item)
-        logger.info("Claimed ready queue item %s for publishing to %s.", claimed.run_dir.name, ", ".join(platforms))
+        logger.info("Publishing queue item %s to %s.", item.run_dir.name, ", ".join(platforms))
         self._publish_claimed(
-            claimed, platforms, instagram_access_token,
-            on_publish_started=lambda: on_publish_started(claimed.clip_id),
-            on_publish_confirmed=lambda: on_publish_confirmed(claimed.clip_id),
+            item, platforms, instagram_access_token,
+            on_publish_started=lambda: on_publish_started(item.clip_id),
+            on_publish_confirmed=lambda: on_publish_confirmed(item.clip_id),
         )
         return True

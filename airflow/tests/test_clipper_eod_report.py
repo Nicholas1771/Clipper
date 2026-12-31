@@ -69,7 +69,7 @@ class EodReportTests(unittest.TestCase):
         ]
         self.usage.return_value = (search, GeminiUsage(({"creator": "Creator A", "cost_usd": None, "fx_rate": "1.4"},)))
         self.runs.return_value = [
-            ("sample", "Creator A", "instagram-000", "success", ["instagram"]),
+            ("sample", "Creator A", "instagram-000", "published", ["instagram"]),
             ("sample", "Creator A", "youtube-000", "publish_uncertain", ["youtube"]),
             ("sample", "Creator A", "instagram-001", "pending", ["instagram"]),
             ("sample", "Creator A", "youtube_replay-000", "publish_uncertain", []),

@@ -16,10 +16,9 @@ from clippublisher.config import AppConfig
 from clippublisher.youtube_replay import GRAPH_API_VERSION, YouTubeReplay
 from common.creators import Creator
 from state_fakes import (
-    QUEUE_STATES,
     REPLAY_HISTORIES,
     REPLAY_PLANS,
-    STAGE_STATES,
+    RUNS,
     install_postgres_state,
     register_run,
 )
@@ -45,7 +44,7 @@ def views(value):
     return FakeResponse(200, {"data": [{"name": "views", "period": "lifetime", "values": [{"value": value}]}]})
 
 
-def archive(queue, name, *, clip_id, media_id="", when=YESTERDAY_NOON, style="legacy", youtube_id="", video=True, status="success", folder="Archive"):
+def archive(queue, name, *, clip_id, media_id="", when=YESTERDAY_NOON, youtube_id="", video=True, stage="published", folder="Archive"):
     run = queue / folder / name
     (run / "source").mkdir(parents=True)
     (run / "editor").mkdir()
@@ -54,19 +53,11 @@ def archive(queue, name, *, clip_id, media_id="", when=YESTERDAY_NOON, style="le
     if video:
         (run / "editor" / "clip_edited.mp4").write_bytes(b"video")
     (run / "editor" / "youtube_description.txt").write_text(f"yt {clip_id}", encoding="utf-8")
-    if style == "legacy":
-        result = {"id": media_id}
-    else:
-        result = {}
-        if media_id:
-            result["instagram"] = {"id": media_id}
-        if youtube_id:
-            result["youtube"] = {"id": youtube_id, "url": f"https://youtube.com/shorts/{youtube_id}"}
-    state = {"phase": "published", "status": status, "result": result, "errors": {}, "skipped": [], "updated_at": when.isoformat()}
-    if style != "legacy" and media_id:
-        state["published_at"] = {"instagram": when.isoformat()}
-    register_run(name, phase="published")
-    STAGE_STATES[(name, "publisher")] = state
+    platforms = [name for name, post in (("instagram", media_id), ("youtube", youtube_id)) if post]
+    register_run(
+        name, stage=stage, platforms=platforms, clip_id=clip_id, media_id=media_id or youtube_id,
+        published_at=when if stage == "published" else None,
+    )
     return run
 
 
@@ -204,10 +195,7 @@ class PrepareTests(ReplayTestCase):
             for suffix, score in zip(("a", "b"), scores):
                 name = creator + suffix
                 run = archive(self.queue, name, clip_id=name, media_id=name)
-                QUEUE_STATES[name]["creator_snapshot"] = {
-                    "name": creator, "display_name": creator.title(),
-                    "settings": {"STREAMER_HASHTAG": creator},
-                }
+                RUNS[name].update(creator_id=creator, creator_name=creator.title())
                 self.views[name] = score
 
     def test_creator_youtube_quotas_do_not_allow_global_top_clips_to_take_over(self):
@@ -217,18 +205,16 @@ class PrepareTests(ReplayTestCase):
         self.assertEqual({entry["clip_id"] for entry in entries}, {"onea", "twoa"})
         self.assertEqual({entry["creator_name"] for entry in entries}, {"One", "Two"})
 
-    def test_run_without_creator_metadata_is_skipped_without_blocking_others(self):
+    def test_run_of_an_unconfigured_creator_is_skipped_without_blocking_others(self):
         self.creator_archives()
-        del QUEUE_STATES["twoa"]["creator_snapshot"]
-        with self.assertLogs(replay_module.logger, level="ERROR") as logs:
-            self.assertTrue(self.replay.prepare(NOW, slots(9, 10)))
-        self.assertIn("twoa", "\n".join(logs.output))
+        RUNS["twoa"]["creator_id"] = "removed"
+        self.assertTrue(self.replay.prepare(NOW, slots(9, 10)))
         self.assertEqual({"onea", "twob"}, {entry["clip_id"] for entry in self.plan()["entries"]})
 
     def test_creator_without_eligible_posts_does_not_donate_quota(self):
         self.creator_archives()
         for name in ("onea", "oneb"):
-            STAGE_STATES.pop((name, "publisher"))
+            RUNS.pop(name)
         self.assertTrue(self.replay.prepare(NOW, slots(9, 10)))
         self.assertEqual([entry["clip_id"] for entry in self.plan()["entries"]], ["twoa"])
 
@@ -406,8 +392,8 @@ class PrepareTests(ReplayTestCase):
         self.get.assert_not_called()
 
     def test_yesterday_uses_configured_timezone_boundaries(self):
-        archive(self.queue, "a", clip_id="late", media_id="m1", when=datetime(2026, 10, 13, 23, 59, tzinfo=NY), style="nested")
-        archive(self.queue, "b", clip_id="today", media_id="m2", when=datetime(2026, 10, 14, 0, 10, tzinfo=NY), style="nested")
+        archive(self.queue, "a", clip_id="late", media_id="m1", when=datetime(2026, 10, 13, 23, 59, tzinfo=NY))
+        archive(self.queue, "b", clip_id="today", media_id="m2", when=datetime(2026, 10, 14, 0, 10, tzinfo=NY))
         archive(self.queue, "c", clip_id="utc-before", media_id="m3", when=datetime(2026, 10, 13, 3, 30, tzinfo=timezone.utc))
         archive(self.queue, "d", clip_id="utc-early", media_id="m4", when=datetime(2026, 10, 13, 4, 30, tzinfo=timezone.utc))
         self.views = {"m1": 10, "m4": 20}
@@ -416,26 +402,18 @@ class PrepareTests(ReplayTestCase):
         self.assertEqual(["utc-early", "late"], [entry["clip_id"] for entry in self.plan()["entries"]])
         self.assertEqual({"m1", "m4"}, {call.args[0].split("/")[-2] for call in self.get.call_args_list})
 
-    def test_per_platform_timestamp_is_preferred_over_updated_at(self):
-        run = archive(self.queue, "a", clip_id="c1", media_id="m1", style="nested", when=datetime(2026, 10, 14, 0, 5, tzinfo=NY))
-        state = STAGE_STATES[(run.name, "publisher")]
-        state["published_at"] = {"instagram": YESTERDAY_NOON.isoformat()}
-        self.views = {"m1": 5}
-        self.assertTrue(self.replay.prepare(NOW, slots(9)))
-        self.assertEqual(["c1"], [entry["clip_id"] for entry in self.plan()["entries"]])
-
     def test_ranks_by_views_with_deterministic_ties_exclusions_and_cap(self):
         archive(self.queue, "r1", clip_id="low", media_id="m-low")
-        archive(self.queue, "r2", clip_id="tie-b", media_id="m-tb", style="nested")
-        archive(self.queue, "r3", clip_id="tie-a", media_id="m-ta", style="nested")
+        archive(self.queue, "r2", clip_id="tie-b", media_id="m-tb")
+        archive(self.queue, "r3", clip_id="tie-a", media_id="m-ta")
         archive(self.queue, "r4", clip_id="tie-early", media_id="m-te", when=YESTERDAY_NOON - timedelta(hours=1))
         archive(self.queue, "r5", clip_id="top", media_id="m-top", folder="processing")
-        archive(self.queue, "r6", clip_id="both", media_id="m-both", style="nested", youtube_id="yt-already")
+        archive(self.queue, "r6", clip_id="both", media_id="m-both", youtube_id="yt-already")
         archive(self.queue, "r7", clip_id="novideo", media_id="m-nv", video=False)
         archive(self.queue, "r8", clip_id="history", media_id="m-h")
-        archive(self.queue, "r9", clip_id="yt-only", style="nested", youtube_id="yt2", status="partial")
-        archive(self.queue, "r10_failed", clip_id="failed", media_id="m-f", status="error")
-        archive(self.queue, "r11", clip_id="partial-ig", media_id="m-p", style="nested", status="partial")
+        archive(self.queue, "r9", clip_id="yt-only", youtube_id="yt2")
+        archive(self.queue, "r10_failed", clip_id="failed", media_id="m-f", stage="failed")
+        archive(self.queue, "r11", clip_id="partial-ig", media_id="m-p")
         archive(self.queue, "r12", clip_id="top", media_id="m-top-dup")
         self.replay._save_history([{"clip_id": "history", "status": "published"}])
         self.views = {"m-low": 1, "m-tb": 50, "m-ta": 50, "m-te": 50, "m-top": 900, "m-top-dup": 100, "m-p": 7}
@@ -705,7 +683,7 @@ class ProcessDueTests(ReplayTestCase):
             events.append(("upload", item.clip_id))
             return {"id": "yt-b"}
 
-        def mark_started():
+        def mark_started(clip_id):
             events.append(("publishing", self.plan()["entries"][1]["status"]))
 
         self.upload.side_effect = upload
@@ -866,7 +844,6 @@ class ProcessDueTests(ReplayTestCase):
 
         self.prepared()
         run = self.queue / "Archive" / "run_a"
-        QUEUE_STATES["run_a"]["creator_snapshot"]["settings"]["STREAMER_HASHTAG"] = ""
         (run / "editor" / "youtube_description.txt").unlink()
         (run / "ai").mkdir()
         summary = "Archived AI highlight.\n\nMore detail.\n\n#clutch"
@@ -876,6 +853,7 @@ class ProcessDueTests(ReplayTestCase):
         self.assertEqual(summary, item.description)
         self.assertEqual("", item.youtube_description)
         config = make_config(self.queue)
+        config.creators = (Creator("sample", 1, 1.0, {"STREAMER_NAME": "Sample"}),)
         config.streamer_hashtag = ""
         self.assertEqual("Archived AI highlight. #clutch", build_title(config, item))
         self.assertEqual("", build_queue_item(run).description)

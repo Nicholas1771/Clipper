@@ -62,14 +62,14 @@ class AirflowRetryPostgresIntegrationTests(unittest.TestCase):
              self.assertLogs(staged.logger, level="ERROR"):
             with self.assertRaises(platform_workflows.WorkerCommandFailed):
                 task.execute(context)
-            self.assertEqual("queued", clipper_state.get_clip_run(run_id)["status"])
+            self.assertEqual("queued", clipper_state.get_clip_run(run_id)["stage"])
             with self.assertRaises(AirflowFailException):
                 task.execute(context)
-            self.assertEqual("failed", clipper_state.get_clip_run(run_id)["status"])
-            clipper_state.update_clip_run(run_id, status="publish_uncertain", stage="publisher")
+            self.assertEqual("failed", clipper_state.get_clip_run(run_id)["stage"])
+            clipper_state.update_clip_run(run_id, stage="publish_uncertain")
             with self.assertRaises(AirflowFailException):
                 task.execute(context)
-            self.assertEqual("publish_uncertain", clipper_state.get_clip_run(run_id)["status"])
+            self.assertEqual("publish_uncertain", clipper_state.get_clip_run(run_id)["stage"])
 
 
 if __name__ == "__main__":

@@ -6,7 +6,6 @@ from unittest.mock import Mock, patch
 from clipai.config import AppConfig
 from clipai.service import ClipAIService, GeminiTruncatedResponseError
 from common.job import job
-from common.reporting import sourcing_run
 
 
 class ContextLimitTests(unittest.TestCase):
@@ -57,12 +56,12 @@ class ContextLimitTests(unittest.TestCase):
             "candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "incomplete"}]}}],
         })
         from common import gemini_usage
-        with sourcing_run() as run_id, patch("clipai.service.requests.post", return_value=response), \
+        with job("sample", run_id="sample-run"), patch("clipai.service.requests.post", return_value=response), \
              patch.object(gemini_usage.reporting_store, "record_gemini_pending") as pending, \
              patch.object(gemini_usage.reporting_store, "finish_gemini") as finish:
             with self.assertRaises(GeminiTruncatedResponseError):
                 self.service._call_gemini("audio", stage="transcription_context")
-        self.assertEqual(run_id, pending.call_args.args[1]["run_id"])
+        self.assertEqual("sample-run", pending.call_args.args[1]["run_id"])
         self.assertEqual("transcription_context", pending.call_args.args[1]["stage"])
         self.assertEqual("MAX_TOKENS", finish.call_args.args[6])
         self.assertIsNotNone(finish.call_args.args[4])

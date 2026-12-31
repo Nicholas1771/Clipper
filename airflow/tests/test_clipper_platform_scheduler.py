@@ -33,12 +33,12 @@ class PlatformSchedulerTests(unittest.TestCase):
         self.assertFalse(any(call.args[0].startswith("UPDATE") for call in self.cursor.execute.call_args_list))
 
     def test_active_other_platform_blocks_dispatch(self):
-        self.cursor.fetchone.side_effect = [None, ("other", "youtube-000", "running")]
+        self.cursor.fetchone.side_effect = [None, ("other", "youtube-000", "source")]
         with patch.object(scheduler, "connect_state_db", return_value=self.connection):
             self.assertEqual([], scheduler.dispatch_one("sample", "instagram", self.now))
         updates = [call.args[0] for call in self.cursor.execute.call_args_list if call.args[0].startswith("UPDATE")]
         self.assertEqual(1, len(updates))
-        self.assertIn("status='skipped'", updates[0])
+        self.assertIn("stage='skipped'", updates[0])
         self.assertIn("execution_owner IS NULL", updates[0])
         self.assertIn("'pending','queued'", updates[0])
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -77,20 +77,3 @@ def write_manifest(output_dir: Path, candidate: ClipCandidate, score: float, dow
     }
     manifest_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return manifest_path
-
-
-def read_queue_state(run_dir: Path) -> dict:
-    from common.run_state_store import load_queue_state
-
-    return load_queue_state(current_account(), run_dir.name)
-
-
-def write_queue_state(run_dir: Path, *, phase: str, **extra: object) -> None:
-    payload = {
-        "phase": phase,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        **extra,
-    }
-    from common.run_state_store import save_queue_state
-
-    save_queue_state(current_account(), run_dir.name, phase, payload)
