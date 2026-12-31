@@ -9,8 +9,9 @@ from common.alerts import format_schedule_time, send_email_alert
 logger = logging.getLogger(__name__)
 
 
-def send_platform_notification(account_id: str, platform: str, now: datetime, event: str) -> bool:
-    if platform not in {"instagram", "youtube"} or event not in {"schedule", "daily_report"}:
+def send_platform_notification(account_id: str, platform: str, now: datetime) -> bool:
+    """Email the day's schedule for one platform, once."""
+    if platform not in {"instagram", "youtube"}:
         raise ValueError("Invalid platform notification.")
 
     connection = connect_state_db()
@@ -19,8 +20,8 @@ def send_platform_notification(account_id: str, platform: str, now: datetime, ev
             with connection.cursor() as cursor:
                 cursor.execute(
                     "INSERT INTO clipper.platform_notifications (account_id, platform, local_date, event) "
-                    "VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING event",
-                    (account_id, platform, now.date(), event),
+                    "VALUES (%s, %s, %s, 'schedule') ON CONFLICT DO NOTHING RETURNING event",
+                    (account_id, platform, now.date()),
                 )
                 if cursor.fetchone() is None:
                     return False
@@ -41,17 +42,17 @@ def send_platform_notification(account_id: str, platform: str, now: datetime, ev
                     lines.append("No scheduled slots.")
                 if not send_email_alert(
                     app_name="ClipScheduler",
-                    subject="Schedule generated" if event == "schedule" else "Daily report",
+                    subject="Schedule generated",
                     body="\n".join(lines), platform=platform, include_platform=True, include_account=True,
                 ):
-                    raise RuntimeError(f"Could not send {event} notification for {account_id}/{platform}.")
+                    raise RuntimeError(f"Could not send schedule notification for {account_id}/{platform}.")
                 return True
     finally:
         connection.close()
 
 
-def notify_platform_events(account_id: str, platform: str, now: datetime, report_time: str) -> None:
+def notify_platform_events(account_id: str, platform: str, now: datetime) -> None:
     try:
-        send_platform_notification(account_id, platform, now, "schedule")
+        send_platform_notification(account_id, platform, now)
     except Exception:
         logger.exception("Schedule notification failed for %s/%s; it will be retried.", account_id, platform)

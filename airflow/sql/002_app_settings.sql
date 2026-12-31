@@ -27,8 +27,6 @@ CREATE TABLE IF NOT EXISTS clipper.app_settings (
     trim_end_seconds double precision NOT NULL DEFAULT 0 CHECK (trim_end_seconds BETWEEN 0 AND 3600),
     audio_pitch_scale double precision NOT NULL DEFAULT 1.0 CHECK (audio_pitch_scale BETWEEN 0.5 AND 2),
     ready_stability_seconds integer NOT NULL DEFAULT 5 CHECK (ready_stability_seconds >= 0),
-    -- Scheduling
-    daily_report_time text NOT NULL DEFAULT '23:00' CHECK (daily_report_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'),
     -- Publishing and media storage
     facebook_app_id text NOT NULL DEFAULT '',
     youtube_client_id text NOT NULL DEFAULT '',

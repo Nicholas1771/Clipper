@@ -70,7 +70,7 @@ class PlanBuilderTests(unittest.TestCase):
                      "instagram_posts_per_day": 1, "youtube_posts_per_day": 0.5},
                 ],
             },
-            settings={"daily_report_time": "22:00"},
+            settings={},
             secrets={},
         )
 

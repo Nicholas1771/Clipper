@@ -165,7 +165,7 @@ def _prepare_platform(runtime: Runtime, platform: str, now: datetime, *, dispatc
         plan = persist_platform_plan(build_platform_plan(account_id, platform, config, local_now))
     if plan.get("account_id") != account_id or plan.get("platform") != platform or not isinstance(plan.get("slots"), list):
         raise RuntimeError("The stored platform plan does not match the requested account and platform.")
-    notify_platform_events(account_id, platform, local_now, config.daily_report_time)
+    notify_platform_events(account_id, platform, local_now)
     if not dispatch:
         return {"account_id": account_id, "platform": platform, "day": plan["day"], "slot_count": len(plan["slots"])}
     release_stale_runs(account_id, now)

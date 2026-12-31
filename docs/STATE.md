@@ -93,7 +93,6 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | Sourcing | `source_attempts_per_slot`, `allow_download_bypass` |
 | AI | `gemini_model`, `watermark_model`, `kick_placement_model`, `context_model`, `gemini_timeout_seconds` |
 | Editing | `title_prefix`, `source_contrast`, `source_sharpness`, `watermark_top_y`, `watermark_bottom_y`, `watermark_opacity`, `watermark_size`, `watermark_font_file`, `watermark_font_name`, `kick_overlay_top_y`, `kick_overlay_bottom_y`, `trim_start_seconds`, `trim_end_seconds`, `audio_pitch_scale` |
-| Scheduling | `daily_report_time` (validated but currently unused) |
 | Publishing | `ready_stability_seconds`, `facebook_app_id`, `youtube_client_id`, `instagram_insights_api_version`, `media_base_url`, `r2_*`, `s3_*` |
 | Email | `alert_email_enabled`, `alert_email_smtp_host`, `alert_email_smtp_port`, `alert_email_use_tls`, `alert_email_from`, `alert_email_to`, `alert_email_timeout_seconds` |
 
