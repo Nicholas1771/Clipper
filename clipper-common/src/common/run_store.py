@@ -1,7 +1,7 @@
 """Each run is one row of clipper.clip_runs; `stage` says where it is."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 import logging
 from pathlib import Path
 from typing import Any
@@ -19,6 +19,8 @@ STAGES = (
 # Claimed by a pipeline execution and not finished.
 WORKING_STAGES = ("source", "ai", "editor", "publisher", "publishing")
 ACTIVE_STAGES = ("queued", *WORKING_STAGES)
+# A YouTube run that got this far has used its clip: it is never posted to YouTube again.
+USED_STAGES = ("publishing", "published", "failed", "publish_uncertain")
 
 COLUMNS = (
     "run_id", "account_id", "local_date", "slot_key", "slot_at", "kind", "stage", "platforms",
@@ -60,9 +62,9 @@ def current_run() -> dict[str, Any]:
 
 
 def folder_runs(account: str | None = None) -> dict[str, dict[str, Any]]:
-    """Runs of an account by queue folder name, which stays the same when a folder is archived."""
+    """Runs that made a queue folder, by folder name, which stays the same when the folder is archived."""
     rows = _query(
-        "account_id = %s AND queue_run_dir IS NOT NULL ORDER BY created_at, run_id",
+        "account_id = %s AND kind = 'clip' AND queue_run_dir IS NOT NULL ORDER BY created_at, run_id",
         (account or current_account(),),
     )
     return {Path(row["queue_run_dir"]).name: row for row in rows}
@@ -70,6 +72,59 @@ def folder_runs(account: str | None = None) -> dict[str, dict[str, Any]]:
 
 def run_for_folder(run_dir: Path) -> dict[str, Any] | None:
     return folder_runs().get(run_dir.name)
+
+
+def used_youtube_runs(account: str) -> list[dict[str, Any]]:
+    """Every run whose clip went to YouTube, or was tried."""
+    return _query(
+        "account_id = %s AND platforms ? 'youtube' AND clip_id IS NOT NULL AND stage = ANY(%s) ORDER BY slot_at",
+        (account, list(USED_STAGES)),
+    )
+
+
+def replay_runs(account: str, day: date) -> list[dict[str, Any]]:
+    """One day's YouTube replay slots. The clip to repost is in clip_id and queue_run_dir."""
+    return _query(
+        "account_id = %s AND local_date = %s AND kind = 'youtube_replay' ORDER BY slot_at, run_id", (account, day),
+    )
+
+
+def assign_replay_clips(picks: dict[str, dict[str, str] | None]) -> None:
+    """Give each open replay slot its clip, or skip it when there is none, in one transaction."""
+    connection = db.connect()
+    try:
+        with connection, connection.cursor() as cursor:
+            for run_id, pick in picks.items():
+                if pick is None:
+                    cursor.execute(
+                        "UPDATE clipper.clip_runs SET stage = 'skipped', updated_at = now(), "
+                        "error = 'No eligible clip was assigned to this YouTube replay slot.' "
+                        "WHERE run_id = %s AND stage IN ('pending', 'queued') AND clip_id IS NULL",
+                        (run_id,),
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE clipper.clip_runs SET clip_id = %s, queue_run_dir = %s, creator_id = %s, "
+                        "creator_name = %s, updated_at = now() "
+                        "WHERE run_id = %s AND stage IN ('pending', 'queued') AND clip_id IS NULL",
+                        (pick["clip_id"], pick["queue_run_dir"], pick["creator_id"], pick["creator_name"], run_id),
+                    )
+    finally:
+        connection.close()
+
+
+def release_clip(run_id: str) -> None:
+    """Take an unposted clip off a run so that it stays eligible."""
+    connection = db.connect()
+    try:
+        with connection, connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE clipper.clip_runs SET clip_id = NULL, queue_run_dir = NULL, updated_at = now() "
+                "WHERE run_id = %s",
+                (run_id,),
+            )
+    finally:
+        connection.close()
 
 
 def update_run(run_id: str, **changes: Any) -> None:

@@ -79,7 +79,7 @@ Three independent tasks: `queue_media`, `airflow_logs`, `airflow_history`. Perio
 
 | `item` | Default days | Removes |
 |---|---|---|
-| `published_video` | 5 | Videos of published runs, after a later successful YouTube replay and outside the current replay plan |
+| `published_video` | 5 | Videos of published runs, after a later successful YouTube replay and not used by the latest replay day |
 | `frame_image` | 7 | Still images of published runs |
 | `unfinished_run` | 7 | Never-published run folders, except those in use or with an uncertain publish |
 | `airflow_task_log` | 7 | Airflow log files |
@@ -105,7 +105,7 @@ The account is checked (configuration, asset files, credentials) before it becom
 
 ## _clipper_create_pipeline_schedule
 
-Parameters: `account_id` (or `all`), `platform`. Re-times today's **pending** slots for one platform and emails the new times. It refuses while the account has active work, and never moves ranked replay slots or history.
+Parameters: `account_id` (or `all`), `platform`. Re-times today's **pending** slots for one platform and emails the new times. It refuses while the account has active work, and never moves ranked replay slots.
 
 ## _clipper_activate_platform_workflows
 

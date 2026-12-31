@@ -8,7 +8,7 @@ Airflow -> Sourcer -> AI -> Editor -> Publisher
               +--------- PostgreSQL ---------+
 ```
 
-Video and media files remain pipeline artifacts. Queue status, schedules, account and creator configuration, host settings, credentials, replay plans, publishing history, and usage records live in PostgreSQL, and API secrets in AWS SSM Parameter Store. No `.env` files are used.
+Video and media files remain pipeline artifacts. Queue status, schedules, account and creator configuration, host settings, credentials, publishing history, and usage records live in PostgreSQL, and API secrets in AWS SSM Parameter Store. No `.env` files are used.
 
 ## Documentation
 

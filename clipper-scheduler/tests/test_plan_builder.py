@@ -89,7 +89,7 @@ class PlanBuilderTests(unittest.TestCase):
         )
         with patch("clippublisher.youtube_replay.YouTubeReplay") as replay:
             with self.assertRaisesRegex(ValueError, "selection settings do not match"):
-                ClipSchedulerRunner(config)._prepare_youtube_selection(self.now, [self.now], publisher)
+                ClipSchedulerRunner(config)._prepare_youtube_selection(self.now, publisher)
         replay.assert_not_called()
 
     def test_replay_dispatch_checks_saved_slots_after_preparation(self):
@@ -100,8 +100,8 @@ class PlanBuilderTests(unittest.TestCase):
         slots = [self.now]
         with patch("clippublisher.youtube_replay.YouTubeReplay") as replay:
             replay.return_value.prepare.return_value = True
-            self.assertTrue(ClipSchedulerRunner(config)._prepare_youtube_selection(self.now, slots, publisher))
-            replay.return_value.validate_scheduled_slots.assert_called_once_with(self.now, slots)
+            self.assertTrue(ClipSchedulerRunner(config)._prepare_youtube_selection(self.now, publisher))
+            replay.return_value.prepare.assert_called_once_with(self.now)
 
 
 if __name__ == "__main__":

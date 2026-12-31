@@ -56,11 +56,10 @@ class PlatformStateTests(unittest.TestCase):
 
     def test_replay_without_upload_is_reported_as_failure(self) -> None:
         run = {
-            "run_id": "sample-20261227-youtube_replay-000",
+            "run_id": "sample-20261227-youtube_replay-000", "clip_id": "clip", "queue_run_dir": "Archive/clip",
             "slot_at": datetime.fromisoformat("2026-12-27T11:00:00-05:00"),
         }
         replay = MagicMock()
-        replay.is_unassigned_slot.return_value = False
         replay.process_due.return_value = False
         with (
             patch("clippublisher.config.AppConfig.from_runtime",
@@ -73,13 +72,12 @@ class PlatformStateTests(unittest.TestCase):
                 clipper_pipeline._run_youtube_replay(run, runtime())
         self.assertEqual(update.call_args.kwargs["stage"], "failed")
 
-    def test_unassigned_replay_slot_is_skipped_without_upload(self) -> None:
+    def test_replay_slot_without_a_clip_is_skipped_without_upload(self) -> None:
         run = {
-            "run_id": "sample-20261227-youtube_replay-000",
+            "run_id": "sample-20261227-youtube_replay-000", "clip_id": None, "queue_run_dir": None,
             "slot_at": datetime.fromisoformat("2026-12-27T11:00:00-05:00"),
         }
         replay = MagicMock()
-        replay.is_unassigned_slot.return_value = True
         with (
             patch("clippublisher.config.AppConfig.from_runtime",
                   return_value=SimpleNamespace(timezone_name="UTC")),

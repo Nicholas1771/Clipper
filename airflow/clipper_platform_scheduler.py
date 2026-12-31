@@ -179,8 +179,7 @@ def _prepare_platform(runtime: Runtime, platform: str, now: datetime, *, dispatc
         from clippublisher.config import AppConfig as PublisherConfig
 
         publisher = PublisherConfig.from_runtime(runtime, resolve_media_url=False)
-        slots = [datetime.fromisoformat(slot["slot_at"]) for slot in plan["slots"]]
-        if not ClipSchedulerRunner(config)._prepare_youtube_selection(local_now, slots, publisher):
+        if not ClipSchedulerRunner(config)._prepare_youtube_selection(local_now, publisher):
             expire_unprepared_slots(account_id, platform, now)
             return []
     return dispatch_one(account_id, platform, now)

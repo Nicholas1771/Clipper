@@ -127,7 +127,8 @@ def execute_stage(run_id: str, account_id: str, platform: str, stage: str, owner
     try:
         if (
             stage == "source"
-            and not run.get("queue_run_dir")
+            # A replay slot already names its folder; a clip run only after sourcing.
+            and (run["kind"] == "youtube_replay" or not run.get("queue_run_dir"))
             and not run["slot_key"].startswith("platform-adhoc-")
             and datetime.now(timezone.utc) - run["slot_at"].astimezone(timezone.utc) > SLOT_GRACE
         ):

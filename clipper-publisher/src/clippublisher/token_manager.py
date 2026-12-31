@@ -219,14 +219,6 @@ def replace_access_token(config: AppConfig, access_token: str) -> str:
     return page_access_token
 
 
-def read_access_token(config: AppConfig) -> str:
-    """Current token without validation, refresh or any state write."""
-    token = str(_read_json().get("access_token") or "").strip()
-    if not token:
-        raise ValueError("No Instagram access token is stored in PostgreSQL for this account.")
-    return token
-
-
 def resolve_publish_access_token(config: AppConfig, *, force_refresh: bool = False) -> str:
     if force_refresh:
         raise RuntimeError(

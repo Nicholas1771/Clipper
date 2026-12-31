@@ -55,7 +55,7 @@ install -m 0644 "$repo_root/airflow/clipper_pipeline_setup.py" "$staging_dir/cli
 install -m 0644 "$repo_root/airflow/clipper_platform_accounts.py" "$staging_dir/clipper_platform_accounts.py"
 common_modules=(__init__.py alerts.py alert_subjects.py db.py job.py settings.py
   reporting_store.py seen_store.py candidate_store.py run_store.py
-  credential_store.py replay_store.py reporting.py gemini_usage.py platforms.py
+  credential_store.py reporting.py gemini_usage.py platforms.py
   creators.py cost_reports.py)
 install -d -m 0755 "$staging_dir/common"
 for common_module in "${common_modules[@]}"; do

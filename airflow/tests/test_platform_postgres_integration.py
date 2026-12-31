@@ -23,8 +23,7 @@ import clipper_platform_plan as planning
 import clipper_platform_activation as activation
 import clipper_staged_pipeline as staged
 import clipper_state
-from common import seen_store
-from common.job import job
+from common import run_store, seen_store
 from test_clipper_state import valid_config
 
 
@@ -157,34 +156,29 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
         run = clipper_state.get_clip_run(run_id)
         self.assertEqual(("failed", None), (run["stage"], run["clip_id"]))
 
-    def test_invalid_replay_state_is_not_treated_as_missing(self):
-        from common.replay_store import load_history, load_plan
+    def test_replay_clips_are_assigned_to_the_days_slots(self):
+        day = self.now.date()
+        plan = self.plan("youtube", 1)
+        first = plan["slots"][0]
+        first.update(kind="youtube_replay", creator_id="", creator_name="")
+        second = dict(first, run_id=f"{self.account}-{day:%Y%m%d}-youtube-001", slot_key="youtube-001",
+                      slot_at=(self.now + timedelta(minutes=30)).isoformat())
+        plan["slots"].append(second)
+        planning.persist_platform_plan(plan)
+        pick = {"clip_id": "clip-1", "queue_run_dir": "/queue/Archive/item", "creator_id": "creator",
+                "creator_name": "Creator"}
 
-        with job(self.account):
-            self.assertIsNone(load_plan())
-            self.assertEqual({"version": 1, "entries": []}, load_history())
-            connection = clipper_state.connect_state_db()
-            try:
-                with connection:
-                    with connection.cursor() as cursor:
-                        cursor.execute(
-                            "INSERT INTO clipper.youtube_replay_state (account_id) VALUES (%s)",
-                            (self.account,),
-                        )
-                self.assertIsNone(load_plan())
-                with connection:
-                    with connection.cursor() as cursor:
-                        cursor.execute(
-                            "UPDATE clipper.youtube_replay_state "
-                            "SET plan_payload = 'null'::jsonb, history_payload = '[]'::jsonb WHERE account_id = %s",
-                            (self.account,),
-                        )
-            finally:
-                connection.close()
-            with self.assertRaisesRegex(RuntimeError, "plan"):
-                load_plan()
-            with self.assertRaisesRegex(RuntimeError, "history"):
-                load_history()
+        run_store.assign_replay_clips({first["run_id"]: pick, second["run_id"]: None})
+        assigned, skipped = run_store.replay_runs(self.account, day)
+        self.assertEqual(("pending", "clip-1", "Creator"),
+                         (assigned["stage"], assigned["clip_id"], assigned["creator_name"]))
+        self.assertEqual(("skipped", None), (skipped["stage"], skipped["clip_id"]))
+        self.assertEqual({}, run_store.folder_runs(self.account))
+        self.assertEqual([], run_store.used_youtube_runs(self.account))
+        clipper_state.update_clip_run(first["run_id"], stage="published")
+        self.assertEqual(["clip-1"], [run["clip_id"] for run in run_store.used_youtube_runs(self.account)])
+        run_store.release_clip(first["run_id"])
+        self.assertIsNone(run_store.get_run(first["run_id"])["clip_id"])
 
     def test_simultaneous_claims_have_only_one_owner(self):
         run_id = clipper_state.create_ad_hoc_clip_run(

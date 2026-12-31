@@ -187,7 +187,7 @@ Before an upload, the run becomes `publishing` with its `clip_id`. After confirm
 
 ```bash
 /home/ubuntu/venv/bin/python airflow/reconcile_publish.py --account ACCOUNT --run-id RUN_ID --clip-id CLIP_ID \
-  --outcome published --evidence "seen on the profile" --verified-worker-stopped
+  --outcome published --verified-worker-stopped
 ```
 
 Use `--outcome not_published` if it did not post. Then start the account again with the [account control DAG](DAGS.md#_clipper_restart_pipeline).
@@ -197,12 +197,12 @@ Use `--outcome not_published` if it did not post. Then start the account again w
 With `source_youtube_from_instagram_ranked` and both account names, YouTube reposts the best Instagram clips instead of sourcing new ones. Without an Instagram name, YouTube sources like Instagram and fractional quotas round up.
 
 - **Slots:** `floor(youtube_posts_per_day)`, plus one with probability equal to the fraction.
-- **Window:** published Instagram runs with a folder in `Archive/`, from the last successful replay date through yesterday (yesterday only if there is none). Already replayed clips are excluded.
+- **Window:** published Instagram runs with a folder in `Archive/` or `processing/`, from the last successful replay date through yesterday (yesterday only if there is none). Clips already used on YouTube are excluded.
 - **Ranking:** Instagram Insights views (`instagram_insights_api_version`, v23.0 or newer), highest first; ties by publish time, clip ID and media ID.
 - **Creators:** each gets up to `ceil(youtube_posts_per_day)` clips. The chosen clips are shuffled into slots.
-- **Screening:** a clip that fails the policy screen is replaced by the next ranked one.
+- **Screening:** a clip that fails the policy screen is replaced by the next ranked one, both when ranking and just before upload.
 
-The plan and history are in `youtube_replay_state`. The scheduler refuses to dispatch a plan that does not match the publisher settings and slots, and a slot with no assigned clip is `skipped`.
+Everything is on the slot's `clip_runs` row (`kind = 'youtube_replay'`). Ranking writes `clip_id`, `queue_run_dir` and creator onto each open slot; a slot left without a clip is `skipped`. If views or screening are unavailable, the slots stay open and ranking is retried.
 
 ## Platform credentials
 

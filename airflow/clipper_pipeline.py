@@ -115,7 +115,7 @@ def _run_youtube_replay(run: dict, runtime: Runtime) -> None:
     config = AppConfig.from_runtime(runtime, resolve_media_url=False)
     local_now = datetime.now(ZoneInfo(config.timezone_name))
     replay = YouTubeReplay(config)
-    if replay.is_unassigned_slot(local_now, run["slot_at"]):
+    if not run["clip_id"] or not run["queue_run_dir"]:
         update_clip_run(
             run["run_id"], stage="skipped",
             error="No eligible clip was assigned to this YouTube replay slot.",
@@ -129,7 +129,7 @@ def _run_youtube_replay(run: dict, runtime: Runtime) -> None:
 
     if replay.process_due(
         local_now,
-        scheduled_slot=run["slot_at"],
+        run,
         on_upload_started=mark_publishing,
         on_upload_confirmed=mark_published,
     ):
@@ -144,4 +144,4 @@ def _run_youtube_replay(run: dict, runtime: Runtime) -> None:
             stage=stage,
             error="The scheduled YouTube replay could not be uploaded; no automatic retry is allowed.",
         )
-        raise RuntimeError("The scheduled YouTube replay was not uploaded; inspect the replay plan and logs.")
+        raise RuntimeError("The scheduled YouTube replay was not uploaded; inspect the logs.")

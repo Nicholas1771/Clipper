@@ -166,7 +166,7 @@ class TokenReplacementTests(unittest.TestCase):
     def test_missing_postgres_token_does_not_fall_back_to_environment_config(self):
         self.saved_state.clear()
         with self.assertRaisesRegex(ValueError, "stored in PostgreSQL"):
-            token_manager.read_access_token(self.config)
+            token_manager.resolve_publish_access_token(self.config)
 
     def test_valid_page_token_keeps_page_metadata_and_does_not_exchange(self):
         state = {

@@ -52,7 +52,7 @@ GRANT USAGE ON SCHEMA clipper TO clipperweb;
 GRANT SELECT ON
     clipper.account, clipper.account_creator, clipper.attempted_candidates,
     clipper.candidate_caches, clipper.clip_runs, clipper.eod_top_posts, clipper.platform_daily_plans,
-    clipper.publish_reconciliations, clipper.reporting_apify, clipper.reporting_gemini,
-    clipper.retention_policies, clipper.seen_history, clipper.youtube_replay_state, clipper.fixed_costs,
+    clipper.reporting_apify, clipper.reporting_gemini,
+    clipper.retention_policies, clipper.seen_history, clipper.fixed_costs,
     clipper.ai_costs
 TO clipperweb;

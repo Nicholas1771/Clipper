@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -19,7 +19,6 @@ class QueueCleanupTests(unittest.TestCase):
         self.queue = Path(self.tmp.name)
         (self.queue / "Archive").mkdir()
         self.now = datetime(2026, 1, 15, tzinfo=timezone.utc)
-        self.history = {"entries": [{"status": "published", "date": "2026-01-12"}]}
 
     def media(self, name, relative="editor/render.mp4", parent="Archive"):
         path = self.queue / parent / name / relative
@@ -36,6 +35,12 @@ class QueueCleanupTests(unittest.TestCase):
             for name in ("old", "protected", "recent")
         }
 
+    def rows(self, account):
+        return [
+            (date(2026, 1, 12), "/queue/Archive/protected", "published"),
+            (date(2026, 1, 11), "/queue/Archive/old", "published"),
+        ]
+
     def remove_videos(self):
         return cleanup.remove_published_videos(self.queue, "sample", UTC, now=self.now, keep_days=5)
 
@@ -43,28 +48,27 @@ class QueueCleanupTests(unittest.TestCase):
         old = self.media("old")
         protected = self.media("protected")
         recent = self.media("recent")
-        plan = {"entries": [{"run_dir": "Archive/protected"}]}
-        with patch.object(cleanup, "_read_replay_state", return_value=(plan, self.history)), \
+        with patch.object(cleanup, "_replay_rows", side_effect=self.rows), \
              patch.object(cleanup, "folder_runs", side_effect=self.runs):
             self.assertEqual((1, 5), self.remove_videos())
         self.assertFalse(old.exists())
         self.assertTrue(protected.exists())
         self.assertTrue(recent.exists())
 
-    def test_preserves_video_when_replay_plan_changes_before_deletion(self):
+    def test_preserves_video_assigned_to_a_replay_before_deletion(self):
         media = self.media("old")
-        states = [(None, self.history), ({"entries": [{"run_dir": "Archive/old"}]}, self.history)]
-        with patch.object(cleanup, "_read_replay_state", side_effect=states), \
+        before = [(date(2026, 1, 12), None, "published")]
+        states = [before, before + [(date(2026, 1, 13), "/queue/Archive/old", "pending")]]
+        with patch.object(cleanup, "_replay_rows", side_effect=states), \
              patch.object(cleanup, "folder_runs", side_effect=self.runs):
             self.assertEqual((0, 0), self.remove_videos())
         self.assertTrue(media.exists())
 
-    def test_invalid_or_missing_replay_state_never_removes_videos(self):
+    def test_never_removes_videos_before_a_successful_replay(self):
         media = self.media("old")
-        for state in ((None, {"entries": []}), ([], self.history), ({"entries": [{"run_dir": "../old"}]}, self.history),
-                      ({"entries": [{"run_dir": ""}]}, self.history)):
-            with self.subTest(state=state), patch.object(cleanup, "_read_replay_state", return_value=state):
-                with self.assertRaises(RuntimeError):
+        for rows in ([], [(date(2026, 1, 12), "/queue/Archive/x", "failed")]):
+            with self.subTest(rows=rows), patch.object(cleanup, "_replay_rows", return_value=rows):
+                with self.assertRaises(cleanup.NoReplayBoundary):
                     self.remove_videos()
             self.assertTrue(media.exists())
 

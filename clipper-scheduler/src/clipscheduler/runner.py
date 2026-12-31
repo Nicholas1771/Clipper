@@ -184,7 +184,7 @@ class ClipSchedulerRunner:
             target_count += 1
         return target_count
 
-    def _prepare_youtube_selection(self, now: datetime, slots: list[datetime], config: Any) -> bool:
+    def _prepare_youtube_selection(self, now: datetime, config: Any) -> bool:
         publisher_root = Path(__file__).resolve().parents[3] / "clipper-publisher"
         source_root = str(publisher_root / "src")
         import sys
@@ -199,10 +199,7 @@ class ClipSchedulerRunner:
                 or not math.isclose(config.youtube_posts_per_day, self.config.youtube_posts_per_day)):
             raise ValueError("Scheduler and publisher YouTube selection settings do not match.")
         replay = YouTubeReplay(config)
-        if not replay.prepare(now, slots):
-            return False
-        replay.validate_scheduled_slots(now, slots)
-        return True
+        return replay.prepare(now)
 
     def build_day_plan(self, now: datetime) -> DayPlan:
         """Build a fresh day plan; the Airflow scheduler persists it in PostgreSQL."""

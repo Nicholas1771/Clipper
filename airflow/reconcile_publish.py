@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import re
 import sys
 from pathlib import Path
@@ -20,21 +19,11 @@ from clipper_state import (
 from common.run_store import ACTIVE_STAGES
 
 
-def _text(value: str, name: str, maximum: int) -> str:
-    if not isinstance(value, str) or not value.strip() or len(value) > maximum or any(
-        ord(char) < 32 or ord(char) == 127 for char in value
-    ):
-        raise ValueError(f"{name} must be a nonempty single-line value of at most {maximum} characters.")
-    return value.strip()
-
-
 def reconcile_publish(
     account_id: str,
     run_id: str,
     clip_id: str,
     outcome: str,
-    evidence: str,
-    operator_name: str,
     *,
     worker_stopped: bool,
 ) -> None:
@@ -42,11 +31,10 @@ def reconcile_publish(
         raise ValueError("Invalid account identifier.")
     if not isinstance(run_id, str) or not re.fullmatch(r"[a-z0-9_-]{1,250}", run_id):
         raise ValueError("Invalid run identifier.")
-    if not isinstance(clip_id, str) or clip_id != clip_id.strip():
-        raise ValueError("Clip ID must not have leading or trailing whitespace.")
-    clip_id = _text(clip_id, "Clip ID", 500)
-    evidence = _text(evidence, "Evidence", 2000)
-    operator_name = _text(operator_name, "Operator", 200)
+    if not isinstance(clip_id, str) or clip_id != clip_id.strip() or not clip_id or len(clip_id) > 500 or any(
+        ord(char) < 32 or ord(char) == 127 for char in clip_id
+    ):
+        raise ValueError("Clip ID must be a nonempty single-line value without surrounding whitespace.")
     if outcome not in {"published", "not_published"}:
         raise ValueError("Outcome must be published or not_published.")
     if worker_stopped is not True:
@@ -78,12 +66,6 @@ def reconcile_publish(
                     raise RuntimeError("The account still has active work; no changes were made.")
                 if run[4] is not None and run[4] != clip_id:
                     raise RuntimeError("The supplied clip does not match the run's clip.")
-                cursor.execute(
-                    "INSERT INTO clipper.publish_reconciliations "
-                    "(run_id, account_id, clip_id, outcome, evidence, operator_name) "
-                    "VALUES (%s, %s, %s, %s, %s, %s)",
-                    (run_id, account_id, clip_id, outcome, evidence, operator_name),
-                )
                 if outcome == "published":
                     cursor.execute(
                         "INSERT INTO clipper.seen_history (account_id, clip_id) VALUES (%s, %s) "
@@ -95,7 +77,7 @@ def reconcile_publish(
                     "published_at = CASE WHEN %s THEN COALESCE(published_at, now()) ELSE published_at END, "
                     "error = %s, updated_at = now() WHERE run_id = %s AND stage = 'publish_uncertain'",
                     ("published" if outcome == "published" else "failed", clip_id, outcome == "published",
-                     "Manually reconciled; see clipper.publish_reconciliations.", run_id),
+                     "Manually reconciled.", run_id),
                 )
                 if cursor.rowcount != 1:
                     raise RuntimeError("Run changed during reconciliation; no changes were made.")
@@ -109,12 +91,10 @@ def main() -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--clip-id", required=True)
     parser.add_argument("--outcome", required=True, choices=("published", "not_published"))
-    parser.add_argument("--evidence", required=True, help="Non-secret evidence identifying the platform check.")
-    parser.add_argument("--operator", default=getpass.getuser())
     parser.add_argument("--verified-worker-stopped", action="store_true")
     args = parser.parse_args()
     reconcile_publish(
-        args.account, args.run_id, args.clip_id, args.outcome, args.evidence, args.operator,
+        args.account, args.run_id, args.clip_id, args.outcome,
         worker_stopped=args.verified_worker_stopped,
     )
     print(f"Reconciled {args.run_id} as {args.outcome}; account remains paused.")

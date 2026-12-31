@@ -12,49 +12,66 @@ from common.job import job
 from common.runtime import Runtime
 
 RUNS: dict[str, dict] = {}
-REPLAY_PLANS: dict[str, dict] = {}
-REPLAY_HISTORIES: dict[str, dict] = {}
+REPLAY_SLOTS: dict[str, dict] = {}
 CREATOR = Creator("sample", 1, 1.0, {"STREAMER_NAME": "Sample", "STREAMER_HASHTAG": "sample"})
 
 
-def install_postgres_state(test_case, replay_module=None):
+def install_postgres_state(test_case):
     RUNS.clear()
-    REPLAY_PLANS.clear()
-    REPLAY_HISTORIES.clear()
+    REPLAY_SLOTS.clear()
     test_case.enterContext(job("test", run_id="current"))
     # Anything not faked below must fail to connect instead of reaching a real database.
     test_case.enterContext(mock.patch.object(
         db, "connect", side_effect=psycopg2.OperationalError("unit tests have no database"),
     ))
 
+    def all_runs():
+        return [*RUNS.values(), *REPLAY_SLOTS.values()]
+
     def get_run(run_id):
         # "current" is the run of the most recently registered queue folder.
         if run_id == "current" and RUNS:
             return dict(list(RUNS.values())[-1])
-        return next((dict(run) for run in RUNS.values() if run["run_id"] == run_id), None)
+        return next((dict(run) for run in all_runs() if run["run_id"] == run_id), None)
 
     def folder_runs(account=None):
         return {name: dict(run) for name, run in RUNS.items()}
 
     def update_run(run_id, **changes):
-        for run in RUNS.values():
+        for run in all_runs():
             if run["run_id"] == run_id:
                 run.update({key: value for key, value in changes.items() if value is not None})
 
-    patch_targets = [
-        (run_store, "get_run", get_run),
-        (run_store, "folder_runs", folder_runs),
-        (run_store, "update_run", update_run),
-    ]
-    if replay_module is not None:
-        patch_targets.extend([
-            (replay_module, "load_plan", lambda: REPLAY_PLANS.get("test")),
-            (replay_module, "save_plan", lambda payload: REPLAY_PLANS.update({"test": payload})),
-            (replay_module, "load_history", lambda: REPLAY_HISTORIES.get("test", {"version": 1, "entries": []})),
-            (replay_module, "save_history", lambda payload: REPLAY_HISTORIES.update({"test": payload})),
-        ])
-    for target, name, replacement in patch_targets:
-        test_case.enterContext(mock.patch.object(target, name, side_effect=replacement))
+    def used_youtube_runs(_account):
+        used = [
+            dict(run) for run in all_runs()
+            if "youtube" in run["platforms"] and run["clip_id"] and run["stage"] in run_store.USED_STAGES
+        ]
+        return sorted(used, key=lambda run: run["slot_at"])
+
+    def replay_runs(_account, day):
+        slots = [dict(run) for run in REPLAY_SLOTS.values() if run["local_date"] == day.isoformat()]
+        return sorted(slots, key=lambda run: run["slot_at"])
+
+    def assign_replay_clips(picks):
+        for run_id, pick in picks.items():
+            run = REPLAY_SLOTS[run_id]
+            if run["stage"] not in {"pending", "queued"} or run["clip_id"]:
+                continue
+            if pick is None:
+                run["stage"] = "skipped"
+            else:
+                run.update({key: pick[key] for key in ("clip_id", "queue_run_dir", "creator_id", "creator_name")})
+
+    def release_clip(run_id):
+        REPLAY_SLOTS[run_id].update(clip_id=None, queue_run_dir=None)
+
+    for name, replacement in (
+        ("get_run", get_run), ("folder_runs", folder_runs), ("update_run", update_run),
+        ("used_youtube_runs", used_youtube_runs), ("replay_runs", replay_runs),
+        ("assign_replay_clips", assign_replay_clips), ("release_clip", release_clip),
+    ):
+        test_case.enterContext(mock.patch.object(run_store, name, side_effect=replacement))
 
 
 def make_runtime(repo_root: Path, *, account=None, settings=None) -> Runtime:
@@ -91,5 +108,6 @@ def register_run(name: str, *, stage="publisher", **changes):
         "slot_at": datetime(2026, 10, 14, 12, tzinfo=timezone.utc), "kind": "clip", "stage": stage,
         "platforms": ["instagram"], "creator_id": "sample", "creator_name": "Sample", "queue_run_dir": name,
         "clip_id": None, "media_id": None, "post_url": None, "published_at": None, "error": None,
+        "local_date": "2026-10-14",
         **changes,
     }
