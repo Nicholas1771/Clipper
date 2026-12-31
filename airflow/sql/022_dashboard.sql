@@ -80,5 +80,6 @@ GRANT SELECT ON ALL TABLES IN SCHEMA clipper TO clipperadmin;
 GRANT INSERT, UPDATE ON
     clipper.account, clipper.account_creator, clipper.account_creator_flow
 TO clipperadmin;
+GRANT UPDATE (stage, error, updated_at) ON clipper.clip TO clipperadmin;
 GRANT INSERT ON clipper.admin_audit TO clipperadmin;
 GRANT USAGE ON SEQUENCE clipper.admin_audit_id_seq TO clipperadmin;
