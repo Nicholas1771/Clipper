@@ -73,6 +73,10 @@ FROM clipper.account_creator_flow f
 WHERE c.flow_name IS NULL
   AND c.account_id = f.account_id
   AND c.creator_id = f.creator_id;
+UPDATE clipper.clip SET flow_name='legacy' WHERE flow_name IS NULL;
+ALTER TABLE clipper.clip
+    ALTER COLUMN flow_name SET DEFAULT 'legacy',
+    ALTER COLUMN flow_name SET NOT NULL;
 
 UPDATE clipper.account_creator_flow f
 SET instagram_plan = jsonb_set(
