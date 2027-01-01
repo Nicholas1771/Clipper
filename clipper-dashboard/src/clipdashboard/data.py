@@ -442,7 +442,7 @@ def overview_graph(cursor: Any, now: datetime, selection: dict[str, Any]) -> dic
         f"SELECT date_trunc('{resolution}', g.occurred_at::timestamptz AT TIME ZONE "
         f"'America/New_York') AS bucket, "
         "count(*) FILTER (WHERE g.finish_reason IN ('STOP','MAX_TOKENS')) AS success, "
-        "count(*) FILTER (WHERE COALESCE(g.unknown_reason,'') <> '' OR "
+        "count(*) FILTER (WHERE COALESCE(g.unknown_reason,'') NOT IN ('','unpriced model') OR "
         "(COALESCE(g.finish_reason,'')='' AND g.usage_json IS NULL)) AS failed "
         "FROM clipper.reporting_gemini g" + ai_where + " GROUP BY 1",
         ai_params,
@@ -596,14 +596,14 @@ def errors(cursor: Any, selection: dict[str, Any]) -> dict[str, Any]:
         "c.platform, g.finish_reason, g.unknown_reason, g.occurred_at::timestamptz AS time "
         "FROM clipper.reporting_gemini g LEFT JOIN clipper.clip c "
         "ON c.account_id=g.account_id AND c.run_id=g.run_id AND c.stage <> 'rejected' " + ai_where
-        + " AND (COALESCE(g.unknown_reason,'') <> '' "
+        + " AND (COALESCE(g.unknown_reason,'') NOT IN ('', 'unpriced model') "
         "OR (COALESCE(g.finish_reason,'')='' AND g.usage_json IS NULL)) "
         if ai_where else
         "SELECT g.account_id AS account, g.creator, g.run_id, g.stage, "
         "c.platform, g.finish_reason, g.unknown_reason, g.occurred_at::timestamptz AS time "
         "FROM clipper.reporting_gemini g LEFT JOIN clipper.clip c "
         "ON c.account_id=g.account_id AND c.run_id=g.run_id AND c.stage <> 'rejected' "
-        "WHERE COALESCE(g.unknown_reason,'') <> '' "
+        "WHERE COALESCE(g.unknown_reason,'') NOT IN ('', 'unpriced model') "
         "OR (COALESCE(g.finish_reason,'')='' AND g.usage_json IS NULL) "
     )
     ai_errors.extend(rows(cursor, ai_query, ai_params))
