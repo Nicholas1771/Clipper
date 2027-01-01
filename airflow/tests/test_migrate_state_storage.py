@@ -42,7 +42,10 @@ class MigrateStateStorageTests(unittest.TestCase):
             ),
             update.args[1],
         )
-        cursor.execute.assert_any_call("DROP TABLE clipper.credential_state")
+        self.assertFalse(any(
+            call.args[0].startswith("DROP TABLE")
+            for call in cursor.execute.call_args_list
+        ))
 
     def test_missing_legacy_table_is_a_noop(self):
         cursor = MagicMock()

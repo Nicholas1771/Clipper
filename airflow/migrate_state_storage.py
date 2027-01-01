@@ -46,7 +46,6 @@ def migrate_credentials(cursor) -> None:
             + " WHERE account_id = %s",
             (*values, account_id),
         )
-    cursor.execute("DROP TABLE clipper.credential_state")
 
 
 def main() -> None:
@@ -58,7 +57,6 @@ def main() -> None:
         with connection:
             with connection.cursor() as cursor:
                 migrate_credentials(cursor)
-                cursor.execute("DROP TABLE IF EXISTS clipper.platform_daily_plans")
     finally:
         connection.close()
 
