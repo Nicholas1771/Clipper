@@ -288,8 +288,12 @@ def costs(cursor: Any, now: datetime, selection: dict[str, Any]) -> dict[str, An
         },
         "groups": sorted(groups.values(), key=lambda item: item["total"], reverse=True),
         "ai_models": sorted(ai_models.values(), key=lambda item: item["cost"], reverse=True),
-        "ai_requests": ai_rows,
-        "source_requests": source_rows,
+        "ai_requests": ai_rows[:1000],
+        "source_requests": source_rows[:1000],
+        "detail_truncated": {
+            "ai": len(ai_rows) > 1000,
+            "source": len(source_rows) > 1000,
+        },
         "daily": [daily[key] for key in sorted(daily)[-90:]],
     }
 
@@ -328,7 +332,10 @@ def overview(cursor: Any, now: datetime, selection: dict[str, Any]) -> dict[str,
             "failed": counts["failed"],
             "skipped": counts["skipped"],
         },
-        "costs": cost,
+        "costs": {
+            "totals": cost["totals"],
+            "daily": cost["daily"],
+        },
         "upcoming": upcoming(cursor, selection),
         "accounts": rows(
             cursor, "SELECT account_id AS account, status, instagram_account_name AS instagram, "

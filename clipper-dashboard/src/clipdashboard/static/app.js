@@ -281,7 +281,7 @@ async function errors() {
 
 async function costs() {
   const [data, info] = await Promise.all([
-    get(apiQuery("/api/costs", state.analytics.costs)),
+    get(apiQuery("/api/admin/costs", state.analytics.costs)),
     get(apiQuery("/api/overview", state.analytics.costs)),
   ]);
   const totals = data.totals;
@@ -331,7 +331,9 @@ async function costs() {
       ["cost_cad", "Cost", { num: true, render: money }],
     ], data.source_requests, "No source requests.", 1000),
     el("p", { class: "muted" }, integer(totals.estimated) +
-      " AI calls were estimated because the provider returned no directly usable price."),
+      " AI calls were estimated because the provider returned no directly usable price. "
+      + (data.detail_truncated.ai || data.detail_truncated.source
+        ? "Request detail is capped at the newest 1,000 rows per source." : "")),
   ];
 }
 

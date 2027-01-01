@@ -75,6 +75,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn("default-src 'self'", response.headers["Content-Security-Policy"])
         for request, status in (
             (Request(base + "/api/clips", method="POST", data=b"{}"), 501),
+            (Request(base + "/api/costs"), 404),
             (Request(base + "/api/unknown"), 404),
             (Request(base + "/../data.py"), 404),
         ):

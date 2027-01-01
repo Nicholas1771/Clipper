@@ -68,8 +68,6 @@ def api(path: str, query: dict[str, list[str]]) -> tuple[tuple, Any]:
         return (path, *selected), lambda cursor: data.clips(cursor, selection)
     if path == "/api/errors":
         return (path, *selected), lambda cursor: data.errors(cursor, selection)
-    if path == "/api/costs":
-        return (path, *selected), lambda cursor: data.costs(cursor, now, selection)
     if path == "/api/tables":
         return (path,), data.tables
     if path == "/api/table":

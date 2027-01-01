@@ -39,7 +39,7 @@ A public, read-only dashboard is served at `https://<host>/`. The Admin tab has 
 | `clipper-dashboard/src/clipdashboard/redact.py` | Hides secret-looking values |
 | `clipper-dashboard/src/clipdashboard/static/` | Page, script and styles |
 
-Public API: `/api/overview`, `/api/runs`, `/api/clips`, `/api/errors`, `/api/costs`, `/api/tables`, and `/api/table?name=&sort=&direction=&page=&q=` (100 rows a page). Analytics endpoints accept `period`, `account`, `creator`, and `flow`. At most 3 queries run at once. Authenticated `/api/admin/*` routes are separate and are not served by the public process.
+Public API: `/api/overview`, `/api/runs`, `/api/clips`, `/api/errors`, `/api/tables`, and `/api/table?name=&sort=&direction=&page=&q=` (100 rows a page). Analytics endpoints accept `period`, `account`, `creator`, and `flow`. Raw request detail and `/api/admin/costs` require admin authentication; request-detail rows are capped at the newest 1,000 per source while aggregate totals still cover the full range. At most 3 queries run at once. Authenticated `/api/admin/*` routes are separate and are not served by the public process.
 
 ## Install or update
 

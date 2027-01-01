@@ -1,7 +1,7 @@
 """Authenticated, write-capable Clipper dashboard API."""
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 import gzip
 from http import HTTPStatus
@@ -118,6 +118,16 @@ class Handler(BaseHTTPRequestHandler):
                     with connection.cursor() as cursor:
                         if url.path == "/api/admin/config":
                             value = admin.config(cursor)
+                        elif url.path == "/api/admin/costs":
+                            query = parse_qs(url.query)
+                            now = datetime.now(timezone.utc)
+                            value = data.costs(cursor, now, data.filters(
+                                now,
+                                self._first(query, "period", "30d"),
+                                self._first(query, "account"),
+                                self._first(query, "creator"),
+                                self._first(query, "flow"),
+                            ))
                         elif url.path == "/api/admin/tables":
                             value = data.tables(cursor, admin=True)
                         elif url.path == "/api/admin/table":
