@@ -22,6 +22,11 @@ class FlowConfigurationMigrationTests(unittest.TestCase):
             self.assertIn(f"DROP COLUMN IF EXISTS {old_column}", migration)
         named = (ROOT / "airflow/sql/013_named_flows.sql").read_text()
         self.assertIn("PRIMARY KEY (account_id, flow_name)", named)
+        self.assertIn("AND contype = 'p'", named)
+        self.assertNotIn(
+            "DROP CONSTRAINT account_creator_flow_pkey",
+            named,
+        )
         self.assertIn("ALTER TABLE clipper.clip ADD COLUMN IF NOT EXISTS flow_name", named)
         self.assertIn("generate_caption_ai", named)
         self.assertIn("DROP COLUMN IF EXISTS r2_account_id", named)

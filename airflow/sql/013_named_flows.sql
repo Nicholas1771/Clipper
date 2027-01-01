@@ -21,19 +21,35 @@ SET generate_caption_ai = instagram_caption_file IS NULL
 WHERE generate_caption_ai;
 
 DO $$
+DECLARE
+    current_pk text;
+    current_definition text;
 BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conrelid = 'clipper.account_creator_flow'::regclass
-          AND conname = 'account_creator_flow_pkey'
-    ) THEN
-        ALTER TABLE clipper.account_creator_flow
-            DROP CONSTRAINT account_creator_flow_pkey;
+    SELECT conname, pg_get_constraintdef(oid)
+    INTO current_pk, current_definition
+    FROM pg_constraint
+    WHERE conrelid = 'clipper.account_creator_flow'::regclass
+      AND contype = 'p';
+    IF current_pk IS NOT NULL AND current_definition <> 'PRIMARY KEY (account_id, flow_name)' THEN
+        EXECUTE format(
+            'ALTER TABLE clipper.account_creator_flow DROP CONSTRAINT %I',
+            current_pk,
+        );
     END IF;
 END
 $$;
-ALTER TABLE clipper.account_creator_flow
-    ADD CONSTRAINT account_creator_flow_pkey PRIMARY KEY (account_id, flow_name);
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'clipper.account_creator_flow'::regclass
+          AND contype = 'p'
+    ) THEN
+        ALTER TABLE clipper.account_creator_flow
+            ADD CONSTRAINT account_creator_flow_pkey PRIMARY KEY (account_id, flow_name);
+    END IF;
+END
+$$;
 CREATE UNIQUE INDEX IF NOT EXISTS account_creator_flow_name_idx
     ON clipper.account_creator_flow (account_id, flow_name);
 DO $$
