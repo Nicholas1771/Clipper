@@ -76,6 +76,60 @@ CREATE TABLE IF NOT EXISTS clipper.account_creator_flow (
     PRIMARY KEY (account_id, creator_id)
 );
 
+ALTER TABLE clipper.account
+    ADD COLUMN IF NOT EXISTS instagram_access_token text,
+    ADD COLUMN IF NOT EXISTS instagram_token_type text,
+    ADD COLUMN IF NOT EXISTS instagram_page_id text,
+    ADD COLUMN IF NOT EXISTS instagram_token_expires_at timestamptz,
+    ADD COLUMN IF NOT EXISTS instagram_token_source text,
+    ADD COLUMN IF NOT EXISTS instagram_updated_at timestamptz,
+    ADD COLUMN IF NOT EXISTS youtube_refresh_token text,
+    ADD COLUMN IF NOT EXISTS youtube_updated_at timestamptz;
+ALTER TABLE clipper.account_creator_flow
+    ADD COLUMN IF NOT EXISTS instagram_plan jsonb,
+    ADD COLUMN IF NOT EXISTS youtube_plan jsonb;
+
+DO $$
+DECLARE
+    platform_name text;
+    plan_column text;
+BEGIN
+    IF to_regclass('clipper.platform_daily_plans') IS NOT NULL THEN
+        FOREACH platform_name IN ARRAY ARRAY['instagram', 'youtube'] LOOP
+            plan_column := platform_name || '_plan';
+            EXECUTE format($migration$
+                WITH legacy AS (
+                    SELECT DISTINCT ON (account_id, platform)
+                        account_id, platform, local_date, timezone_name, plan
+                    FROM clipper.platform_daily_plans
+                    WHERE platform = %L
+                    ORDER BY account_id, platform, local_date DESC
+                )
+                UPDATE clipper.account_creator_flow AS flow
+                SET %I = jsonb_build_object(
+                        'account_id', legacy.account_id,
+                        'platform', legacy.platform,
+                        'day', legacy.local_date::text,
+                        'timezone', COALESCE(legacy.plan ->> 'timezone', legacy.timezone_name),
+                        'slots', COALESCE(
+                            (
+                                SELECT jsonb_agg(slot)
+                                FROM jsonb_array_elements(legacy.plan -> 'slots') AS slot
+                                WHERE slot ->> 'creator_id' = flow.creator_id
+                            ),
+                            '[]'::jsonb
+                        )
+                    ),
+                    updated_at = now()
+                FROM legacy
+                WHERE flow.account_id = legacy.account_id
+                    AND flow.%I IS NULL
+            $migration$, platform_name, plan_column, plan_column);
+        END LOOP;
+    END IF;
+END
+$$;
+
 GRANT USAGE ON SCHEMA clipper TO airflow, ubuntu;
 GRANT SELECT, INSERT, UPDATE ON
     clipper.account, clipper.creator, clipper.account_creator_flow TO airflow;
@@ -86,7 +140,10 @@ GRANT SELECT, UPDATE (
     youtube_refresh_token, youtube_updated_at
 ) ON clipper.account TO ubuntu;
 GRANT SELECT ON clipper.creator TO ubuntu;
-GRANT SELECT, UPDATE (candidate_cache, candidate_cache_updated_at, updated_at)
+GRANT SELECT, UPDATE (
+    candidate_cache, candidate_cache_updated_at,
+    instagram_plan, youtube_plan, updated_at
+)
     ON clipper.account_creator_flow TO ubuntu;
 
 -- One row per run (a planned or manual post), plus one 'rejected' row for every
