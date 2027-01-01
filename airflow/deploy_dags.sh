@@ -27,12 +27,21 @@ for schema_file in "$repo_root"/airflow/sql/*.sql; do
   sudo cat "$schema_file" | sudo -u postgres psql -v ON_ERROR_STOP=1 -d clipper_state
 done
 
-sudo -u airflow env PYTHONPATH="$repo_root/clipper-common/src" \
-  /var/lib/airflow/venv/bin/python "$repo_root/airflow/migrate_state_storage.py"
+migration_dir="$(mktemp -d /tmp/clipper-airflow-migration.XXXXXX)"
+trap 'rm -rf -- "$migration_dir"' EXIT
+chmod 0755 "$migration_dir"
+install -d -m 0755 "$migration_dir/common"
+install -m 0644 "$repo_root/clipper-common/src/common/__init__.py" "$migration_dir/common/__init__.py"
+install -m 0644 "$repo_root/clipper-common/src/common/credential_crypto.py" \
+  "$migration_dir/common/credential_crypto.py"
+sudo -u airflow env PYTHONPATH="$migration_dir" \
+  /var/lib/airflow/venv/bin/python - < "$repo_root/airflow/migrate_state_storage.py"
 sudo -u postgres psql -v ON_ERROR_STOP=1 -d clipper_state <<'SQL'
 DROP TABLE IF EXISTS clipper.credential_state;
 DROP TABLE IF EXISTS clipper.platform_daily_plans;
 SQL
+rm -rf -- "$migration_dir"
+trap - EXIT
 
 sudo install -d -o root -g airflow -m 0750 "$airflow_root"
 sudo install -d -o airflow -g airflow -m 0700 "$airflow_home/overlay-uploads"
