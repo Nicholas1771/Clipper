@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (($# != 3)); then
-  echo "Usage: clipper-airflow-adhoc <account-id> <creator-id> <platform>" >&2
+if (($# < 3 || $# > 4)); then
+  echo "Usage: clipper-airflow-adhoc <account-id> <creator-id> <platform> [flow-name]" >&2
   exit 2
 fi
 
 account_id=$1
 creator_id=$2
 platform=$3
+flow_name=${4:-}
 if [[ ! "$account_id" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]]; then
   echo "Invalid account identifier." >&2
   exit 2
@@ -19,6 +20,10 @@ if [[ ! "$creator_id" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]]; then
 fi
 if [[ ! "$platform" =~ ^(instagram|youtube)$ ]]; then
   echo "Platform must be instagram or youtube." >&2
+  exit 2
+fi
+if [[ -n "$flow_name" && ! "$flow_name" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]]; then
+  echo "Invalid flow name." >&2
   exit 2
 fi
 

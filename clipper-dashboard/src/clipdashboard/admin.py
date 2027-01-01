@@ -22,15 +22,17 @@ MAX_ASSET_BYTES = 8 * 1024 * 1024
 MAX_CAPTION_LENGTH = 2200
 
 ACCOUNT_FIELDS = (
-    "account_id", "owner_name", "instagram_account_name", "youtube_account_name",
-    "instagram_user_id", "instagram_page_id", "caption_prefix", "alert_email_to",
+    "account_id", "owner_name", "enabled", "instagram_enabled", "youtube_enabled",
+    "instagram_account_name", "youtube_account_name",
+    "instagram_user_id", "instagram_page_id", "facebook_app_id", "youtube_client_id",
+    "alert_email_to",
 )
 CREATOR_FIELDS = (
     "creator_id", "streamer_name", "streamer_hashtag", "source_hashtags",
     "keyword_filter", "require_source_kick_branding", "kick_branding_path",
 )
 FLOW_FIELDS = (
-    "account_id", "creator_id",
+    "account_id", "flow_name", "creator_id", "enabled", "caption_prefix", "generate_caption_ai",
     "instagram_enabled", "instagram_posts_per_day", "instagram_min_posts_per_day",
     "instagram_start_hour", "instagram_end_hour",
     "youtube_enabled", "youtube_posts_per_day", "youtube_min_posts_per_day",
@@ -46,10 +48,9 @@ APP_SETTINGS_FIELDS = (
     "watermark_top_y", "watermark_bottom_y", "watermark_opacity", "watermark_size",
     "watermark_font_file", "watermark_font_name", "kick_overlay_top_y", "kick_overlay_bottom_y",
     "trim_start_seconds", "trim_end_seconds", "audio_pitch_scale", "ready_stability_seconds",
-    "facebook_app_id", "youtube_client_id", "instagram_insights_api_version",
-    "post_view_threshold", "media_base_url",
-    "r2_account_id", "r2_bucket_name", "r2_public_base_url", "r2_key_prefix",
-    "s3_bucket_name", "s3_region", "s3_public_base_url", "s3_key_prefix",
+    "instagram_insights_api_version",
+    "post_view_threshold",
+    "s3_bucket_name", "s3_region", "s3_public_base_url",
     "alert_email_enabled", "alert_email_smtp_host", "alert_email_smtp_port",
     "alert_email_use_tls", "alert_email_from", "alert_email_to", "alert_email_timeout_seconds",
 )
@@ -90,27 +91,48 @@ SCHEMA = {
     "account": {
         "account_id": field("identifier", label="Account ID (Internal)", group="Identity", required=True),
         "owner_name": field("text", label="Owner Name", group="Identity", required=True),
-        "instagram_account_name": field("text?", label="Instagram Account Name", group="Platforms"),
-        "youtube_account_name": field("text?", label="YouTube Account Name", group="Platforms"),
-        "instagram_user_id": field("text?", label="Instagram User ID", group="Platform Credentials"),
-        "instagram_page_id": field("text?", label="Instagram Page ID", group="Platform Credentials"),
+        "enabled": field("boolean", label="Account Enabled", group="Identity", required=True),
+        "alert_email_to": field("email?", label="Alert Email To", group="Identity"),
+        "instagram_enabled": field("boolean", label="Instagram Platform Enabled", group="Instagram", required=True),
+        "instagram_account_name": field("text?", label="Instagram Account Name", group="Instagram"),
+        "instagram_user_id": field("text?", label="Instagram User ID", group="Instagram"),
+        "instagram_page_id": field("text?", label="Instagram Page ID", group="Instagram"),
+        "facebook_app_id": field("text?", label="Facebook App ID", group="Instagram"),
+        "facebook_app_secret": field(
+            "secret", label="Facebook App Secret", group="Instagram",
+            help_text="Stored encrypted in account-specific AWS SSM; blank keeps the current value.",
+        ),
         "instagram_access_token": field(
-            "secret", label="Instagram Access Token", group="Platform Credentials",
+            "secret", label="Instagram Access Token", group="Instagram",
             help_text="Leave blank while editing to keep the encrypted token already stored.",
         ),
+        "youtube_enabled": field("boolean", label="YouTube Platform Enabled", group="YouTube", required=True),
+        "youtube_account_name": field("text?", label="YouTube Account Name", group="YouTube"),
+        "youtube_client_id": field("text?", label="YouTube Client ID", group="YouTube"),
+        "youtube_client_secret": field(
+            "secret", label="YouTube Client Secret", group="YouTube",
+            help_text="Stored encrypted in account-specific AWS SSM; blank keeps the current value.",
+        ),
         "youtube_refresh_token": field(
-            "secret", label="YouTube Refresh Token", group="Platform Credentials",
+            "secret", label="YouTube Refresh Token", group="YouTube",
             help_text="Leave blank while editing to keep the encrypted refresh token already stored.",
         ),
-        "caption_prefix": field("text?", label="Caption Prefix", group="Publishing"),
-        "alert_email_to": field("email?", label="Alert Email To", group="Notifications"),
     },
     "creator": {
         "creator_id": field("identifier", label="Creator ID (Internal)", group="Identity", required=True),
         "streamer_name": field("text", label="Streamer Name", group="Identity", required=True),
-        "streamer_hashtag": field("text", label="Streamer Hashtag", group="Discovery", required=True),
-        "source_hashtags": field("text[]", label="Source Hashtags", group="Discovery", required=True),
-        "keyword_filter": field("text?", label="Keyword Filter", group="Discovery"),
+        "streamer_hashtag": field(
+            "text", label="Post Hashtag (branding)", group="Publishing Identity", required=True,
+            help_text="Hashtag added to published captions/titles; this is not the TikTok search term.",
+        ),
+        "source_hashtags": field(
+            "text[]", label="TikTok Search Hashtags", group="Source Discovery", required=True,
+            help_text="Hashtags queried from the TikTok source provider.",
+        ),
+        "keyword_filter": field(
+            "text?", label="Required Caption Keyword", group="Source Discovery",
+            help_text="Optional keyword that a source clip must contain.",
+        ),
         "require_source_kick_branding": field(
             "boolean", label="Only source clips that already have Kick branding", group="Branding",
             required=True,
@@ -121,8 +143,12 @@ SCHEMA = {
         ),
     },
     "flow": {
-        "account_id": field("account", label="Account", group="Pipeline", required=True),
-        "creator_id": field("creator", label="Creator", group="Pipeline", required=True),
+        "flow_name": field("identifier", label="Flow Name (Internal)", group="Flow", required=True),
+        "account_id": field("account", label="Account", group="Flow", required=True),
+        "creator_id": field("creator", label="Creator", group="Flow", required=True),
+        "enabled": field("boolean", label="Flow Enabled", group="Flow", required=True),
+        "alert_cc_emails": field("email[]", label="Alert CC Emails", group="Flow"),
+        "caption_prefix": field("text?", label="Caption Prefix", group="Flow"),
         "instagram_enabled": field("boolean", label="Instagram Enabled", group="Instagram", required=True),
         "instagram_min_posts_per_day": field(
             "integer", label="Instagram Minimum Posts Per Day", group="Instagram", required=True,
@@ -158,17 +184,20 @@ SCHEMA = {
             help_text="Used only for Top Instagram Clip sourcing.",
         ),
         "youtube_category_id": field(
-            "choice", label="YouTube Category", group="Publishing", required=True, choices=CATEGORY_CHOICES,
+            "choice", label="YouTube Category", group="YouTube Publishing", required=True, choices=CATEGORY_CHOICES,
+        ),
+        "generate_caption_ai": field(
+            "boolean", label="Generate Caption with AI", group="Instagram Custom Caption", required=True,
+            help_text="When enabled, the custom caption is disabled and the AI-generated caption is used.",
         ),
         "instagram_caption_text": field(
-            "textarea", label="Instagram Caption", group="Instagram Output",
-            help_text="Saved as a flow-specific UTF-8 caption file. Maximum 2,200 characters.",
+            "textarea", label="Custom Instagram Caption", group="Instagram Custom Caption",
+            help_text="Optional override, saved as a flow-specific UTF-8 caption file. Maximum 2,200 characters.",
         ),
         "instagram_cover_upload": field(
             "file", label="Instagram Cover Image", group="Instagram Output",
             help_text="JPEG cover image, up to 8 MiB.",
         ),
-        "alert_cc_emails": field("email[]", label="Alert CC Emails", group="Notifications"),
     },
     "settings": {
         "source_attempts_per_slot": field(
@@ -196,21 +225,13 @@ SCHEMA = {
         "trim_end_seconds": field("number", label="Trim End (Seconds)", group="Editing", required=True),
         "audio_pitch_scale": field("number", label="Audio Pitch Scale", group="Editing", required=True),
         "ready_stability_seconds": field("integer", label="Ready Stability (Seconds)", group="Editing", required=True),
-        "facebook_app_id": field("text?", label="Facebook App ID", group="Platform Services"),
-        "youtube_client_id": field("text?", label="YouTube Client ID", group="Platform Services"),
         "instagram_insights_api_version": field(
             "text", label="Instagram Insights API Version", group="Platform Services", required=True,
         ),
         "post_view_threshold": field("integer", label="Post View Threshold", group="Reporting", required=True),
-        "media_base_url": field("text?", label="Media Base URL", group="Media Storage"),
-        "r2_account_id": field("text?", label="R2 Account ID", group="Cloudflare R2"),
-        "r2_bucket_name": field("text?", label="R2 Bucket", group="Cloudflare R2"),
-        "r2_public_base_url": field("text?", label="R2 Public Base URL", group="Cloudflare R2"),
-        "r2_key_prefix": field("text", label="R2 Key Prefix", group="Cloudflare R2", required=True),
         "s3_bucket_name": field("text?", label="S3 Bucket", group="Amazon S3"),
         "s3_region": field("text?", label="S3 Region", group="Amazon S3"),
         "s3_public_base_url": field("text?", label="S3 Public Base URL", group="Amazon S3"),
-        "s3_key_prefix": field("text", label="S3 Key Prefix", group="Amazon S3", required=True),
         "alert_email_enabled": field("boolean", label="Alerts Enabled", group="Alert Delivery", required=True),
         "alert_email_smtp_host": field("text?", label="SMTP Host", group="Alert Delivery"),
         "alert_email_smtp_port": field("integer", label="SMTP Port", group="Alert Delivery", required=True),
@@ -309,11 +330,16 @@ def account_payload(payload: Any) -> dict[str, Any]:
         "instagram_cover_image", "youtube_privacy_status", "youtube_category_id",
         "timezone", "instagram_start_hour", "instagram_end_hour", "youtube_start_hour",
         "youtube_end_hour", "min_gap_minutes", "queue_dir", "s3_key_prefix",
-        "platform_start_date",
+        "platform_start_date", "caption_prefix",
     }
-    fields = set(ACCOUNT_FIELDS) | {"instagram_access_token", "youtube_refresh_token"}
+    fields = set(ACCOUNT_FIELDS) | {
+        "instagram_access_token", "youtube_refresh_token",
+        "facebook_app_secret", "youtube_client_secret",
+    }
     source = _required(payload, fields | legacy, "account")
     payload = {name: source.get(name) for name in fields}
+    for name in ("enabled", "instagram_enabled", "youtube_enabled"):
+        payload[name] = bool(source.get(name, False))
     payload["owner_name"] = payload.get("owner_name") or source.get("account_id") or ""
     required = {"account_id"}
     missing = required - set(payload)
@@ -326,13 +352,21 @@ def account_payload(payload: Any) -> dict[str, Any]:
     normalized["owner_name"] = _text(normalized["owner_name"], "owner_name")
     for name in (
         "instagram_account_name", "youtube_account_name", "instagram_user_id",
-        "instagram_page_id", "caption_prefix",
+        "instagram_page_id", "facebook_app_id", "youtube_client_id",
     ):
         normalized[name] = _text(normalized[name], name, True)
+    for name in ("enabled", "instagram_enabled", "youtube_enabled"):
+        normalized[name] = _boolean(normalized[name], name)
+    if normalized["enabled"] is False:
+        normalized["instagram_enabled"] = False
+        normalized["youtube_enabled"] = False
     if normalized["instagram_account_name"] and not normalized["instagram_user_id"]:
         raise ValueError("instagram_user_id is required for an Instagram account.")
     normalized["alert_email_to"] = str(_email(normalized["alert_email_to"], "alert_email_to") or "")
-    for name in ("instagram_access_token", "youtube_refresh_token"):
+    for name in (
+        "instagram_access_token", "youtube_refresh_token",
+        "facebook_app_secret", "youtube_client_secret",
+    ):
         normalized[name] = _text(normalized[name], name, True)
     if "status" in source:
         normalized["status"] = source["status"]
@@ -375,7 +409,12 @@ def flow_payload(payload: Any) -> dict[str, Any]:
     input_fields = set(FLOW_FIELDS) | {"instagram_caption_text", "instagram_cover_upload"}
     source = _required(payload, input_fields | legacy, "flow")
     payload = dict(source)
+    payload.setdefault("flow_name", f"{payload.get('account_id', '')}-{payload.get('creator_id', '')}".strip("-"))
     for name, default in {
+        "flow_name": "",
+        "enabled": False,
+        "caption_prefix": None,
+        "generate_caption_ai": True,
         "instagram_min_posts_per_day": 0, "youtube_min_posts_per_day": 0,
         "instagram_start_hour": 10, "instagram_end_hour": 22,
         "youtube_start_hour": 8, "youtube_end_hour": 20, "min_gap_minutes": 60,
@@ -386,7 +425,8 @@ def flow_payload(payload: Any) -> dict[str, Any]:
     }.items():
         payload.setdefault(name, default)
     required = {
-        "account_id", "creator_id", "instagram_enabled", "instagram_posts_per_day",
+        "flow_name", "account_id", "creator_id", "enabled",
+        "instagram_enabled", "instagram_posts_per_day",
         "instagram_min_posts_per_day", "instagram_start_hour", "instagram_end_hour",
         "youtube_enabled", "youtube_posts_per_day", "youtube_min_posts_per_day",
         "youtube_start_hour", "youtube_end_hour", "min_gap_minutes",
@@ -399,8 +439,13 @@ def flow_payload(payload: Any) -> dict[str, Any]:
     normalized = {name: payload.get(name) for name in input_fields}
     normalized["account_id"] = _identifier(normalized["account_id"], "account_id")
     normalized["creator_id"] = _identifier(normalized["creator_id"], "creator_id")
-    for name in ("instagram_enabled", "youtube_enabled"):
+    normalized["flow_name"] = _identifier(normalized["flow_name"], "flow_name")
+    normalized["caption_prefix"] = _text(normalized["caption_prefix"], "caption_prefix", True)
+    for name in ("enabled", "instagram_enabled", "youtube_enabled", "generate_caption_ai"):
         normalized[name] = _boolean(normalized[name], name)
+    if not normalized["enabled"]:
+        normalized["instagram_enabled"] = False
+        normalized["youtube_enabled"] = False
     normalized["instagram_posts_per_day"] = _integer(
         normalized["instagram_posts_per_day"], "instagram_posts_per_day", 0, 100,
     )
@@ -454,7 +499,12 @@ def flow_payload(payload: Any) -> dict[str, Any]:
 
 
 def settings_payload(payload: Any) -> dict[str, Any]:
-    payload = _required(payload, (*APP_SETTINGS_FIELDS, "environment"), "settings")
+    removed = {
+        "environment", "facebook_app_id", "youtube_client_id", "media_base_url",
+        "r2_account_id", "r2_bucket_name", "r2_public_base_url", "r2_key_prefix",
+        "s3_key_prefix",
+    }
+    payload = _required(payload, (*APP_SETTINGS_FIELDS, *removed), "settings")
     missing = set(APP_SETTINGS_FIELDS) - set(payload)
     if missing:
         raise ValueError(f"Missing settings fields: {', '.join(sorted(missing))}.")
@@ -481,8 +531,7 @@ def settings_payload(payload: Any) -> dict[str, Any]:
     }.items():
         item[name] = _number(item[name], name, low, high)
     nullable = {
-        "facebook_app_id", "youtube_client_id", "media_base_url", "r2_account_id",
-        "r2_bucket_name", "r2_public_base_url", "s3_bucket_name", "s3_region",
+        "s3_bucket_name", "s3_region",
         "s3_public_base_url", "alert_email_smtp_host", "alert_email_from",
         "watermark_font_file", "watermark_font_name",
     }
@@ -593,8 +642,9 @@ def _caption_text(path: Any) -> str:
 def config(cursor: Any) -> dict[str, Any]:
     accounts = data.rows(
         cursor,
-        "SELECT account_id, owner_name, instagram_account_name, youtube_account_name, "
-        "instagram_user_id, instagram_page_id, caption_prefix, alert_email_to, "
+        "SELECT account_id, owner_name, enabled, instagram_enabled, youtube_enabled, "
+        "instagram_account_name, youtube_account_name, instagram_user_id, instagram_page_id, "
+        "facebook_app_id, youtube_client_id, alert_email_to, "
         "instagram_access_token IS NOT NULL AS instagram_access_token_set, "
         "youtube_refresh_token IS NOT NULL AS youtube_refresh_token_set "
         "FROM clipper.account ORDER BY account_id",
@@ -606,7 +656,7 @@ def config(cursor: Any) -> dict[str, Any]:
     flows = data.rows(
         cursor,
         f"SELECT {', '.join(FLOW_FIELDS)} FROM clipper.account_creator_flow "
-        "ORDER BY account_id, creator_id",
+        "ORDER BY account_id, flow_name",
     )
     for row in flows:
         row["instagram_caption_text"] = _caption_text(row.get("instagram_caption_file"))
@@ -628,8 +678,9 @@ def config(cursor: Any) -> dict[str, Any]:
 def save_account(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
     item = account_payload(payload)
     cursor.execute(
-        "SELECT row_to_json(a) FROM (SELECT account_id, owner_name, instagram_account_name, "
-        "youtube_account_name, instagram_user_id, instagram_page_id, caption_prefix, alert_email_to "
+        "SELECT row_to_json(a) FROM (SELECT account_id, owner_name, enabled, "
+        "instagram_enabled, youtube_enabled, instagram_account_name, youtube_account_name, "
+        "instagram_user_id, instagram_page_id, facebook_app_id, youtube_client_id, alert_email_to "
         "FROM clipper.account WHERE account_id=%s) a",
         (item["account_id"],),
     )
@@ -666,6 +717,19 @@ def save_account(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
             f"UPDATE clipper.account SET {', '.join(assignments)} WHERE account_id=%s",
             (*values, item["account_id"]),
         )
+    for name, parameter in (
+        ("facebook_app_secret", "facebook-app-secret"),
+        ("youtube_client_secret", "youtube-client-secret"),
+    ):
+        value = item[name]
+        if not value:
+            continue
+        import boto3
+
+        boto3.client("ssm", region_name="us-east-2").put_parameter(
+            Name=f"/clipper/prod/accounts/{item['account_id']}/{parameter}",
+            Value=value, Type="SecureString", Overwrite=True,
+        )
     after = dict(stored)
     after["instagram_access_token_set"] = bool(item["instagram_access_token"]) or bool(
         before and "instagram_access_token" in before
@@ -673,6 +737,8 @@ def save_account(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
     after["youtube_refresh_token_set"] = bool(item["youtube_refresh_token"]) or bool(
         before and "youtube_refresh_token" in before
     )
+    after["facebook_app_secret_set"] = bool(item["facebook_app_secret"])
+    after["youtube_client_secret_set"] = bool(item["youtube_client_secret"])
     _audit(cursor, username, "save_account", before, after)
     return after
 
@@ -716,11 +782,11 @@ def save_creators_bulk(cursor: Any, username: str, payload: Any) -> dict[str, An
 
 def save_flow(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
     item = flow_payload(payload)
-    account, creator = item["account_id"], item["creator_id"]
+    account, creator, flow_name = item["account_id"], item["creator_id"], item["flow_name"]
     cursor.execute(
         f"SELECT {', '.join(FLOW_FIELDS)} FROM clipper.account_creator_flow "
-        "WHERE account_id=%s AND creator_id=%s",
-        (account, creator),
+        "WHERE account_id=%s AND flow_name=%s",
+        (account, flow_name),
     )
     existing = cursor.fetchone()
     before = dict(zip(FLOW_FIELDS, existing)) if existing else None
@@ -732,16 +798,20 @@ def save_flow(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
     if disabled:
         cursor.execute(
             "SELECT run_id FROM clipper.clip WHERE account_id=%s AND creator_id=%s "
-            "AND platform=ANY(%s) AND stage IN ('source','ai','editor','publisher','publishing') LIMIT 1",
-            (account, creator, disabled),
+            "AND flow_name=%s AND platform=ANY(%s) "
+            "AND stage IN ('source','ai','editor','publisher','publishing') LIMIT 1",
+            (account, creator, flow_name, disabled),
         )
         active = cursor.fetchone()
         if active:
             raise ValueError(f"Cannot disable the flow while {active[0]} is active.")
 
-    flow_asset_dir = Path("flows") / account / creator
+    flow_asset_dir = Path("flows") / account / flow_name
     caption = item["instagram_caption_text"]
-    if caption:
+    if item["generate_caption_ai"]:
+        item["instagram_caption_file"] = None
+        caption = ""
+    elif caption:
         item["instagram_caption_file"] = _write_asset(flow_asset_dir / "instagram-caption.txt", caption.encode())
     else:
         item["instagram_caption_file"] = None
@@ -758,19 +828,19 @@ def save_flow(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
     columns = ", ".join(FLOW_FIELDS)
     values = ", ".join(["%s"] * len(FLOW_FIELDS))
     assignments = ", ".join(
-        f"{name}=EXCLUDED.{name}" for name in FLOW_FIELDS if name not in {"account_id", "creator_id"}
+        f"{name}=EXCLUDED.{name}" for name in FLOW_FIELDS if name not in {"account_id", "flow_name"}
     ) + ", updated_at=now()"
     cursor.execute(
         f"INSERT INTO clipper.account_creator_flow ({columns}) VALUES ({values}) "
-        f"ON CONFLICT (account_id, creator_id) DO UPDATE SET {assignments}",
+        f"ON CONFLICT (account_id, flow_name) DO UPDATE SET {assignments}",
         tuple(item[name] for name in FLOW_FIELDS),
     )
     for platform in disabled:
         cursor.execute(
             "UPDATE clipper.clip SET stage = 'skipped', error = %s, updated_at = now() "
-            "WHERE account_id=%s AND creator_id=%s AND platform=%s "
+            "WHERE account_id=%s AND creator_id=%s AND flow_name=%s AND platform=%s "
             "AND stage IN ('pending','queued') AND execution_owner IS NULL",
-            ("Flow disabled in the Clipper admin UI.", account, creator, platform),
+            ("Flow disabled in the Clipper admin UI.", account, creator, flow_name, platform),
         )
     after = {name: item[name] for name in FLOW_FIELDS}
     after["instagram_caption_text"] = caption
@@ -852,26 +922,27 @@ def delete_flow(cursor: Any, username: str, payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("Delete flow payload must be an object.")
     account = _identifier(payload.get("account_id"), "account_id")
+    flow_name = _identifier(payload.get("flow_name"), "flow_name")
     creator = _identifier(payload.get("creator_id"), "creator_id")
     cursor.execute(
-        "SELECT count(*) FROM clipper.clip WHERE account_id=%s AND creator_id=%s",
-        (account, creator),
+        "SELECT count(*) FROM clipper.clip WHERE account_id=%s AND flow_name=%s",
+        (account, flow_name),
     )
     runs = cursor.fetchone()[0]
     if runs:
-        raise ValueError(f"Cannot delete flow {account}/{creator}; it has {runs} run(s).")
+        raise ValueError(f"Cannot delete flow {account}/{flow_name}; it has {runs} run(s).")
     cursor.execute(
         "SELECT row_to_json(f) FROM clipper.account_creator_flow f "
-        "WHERE account_id=%s AND creator_id=%s",
-        (account, creator),
+        "WHERE account_id=%s AND flow_name=%s",
+        (account, flow_name),
     )
     row = cursor.fetchone()
     if row is None:
         raise ValueError("Flow does not exist.")
     cursor.execute(
-        "DELETE FROM clipper.account_creator_flow WHERE account_id=%s AND creator_id=%s",
-        (account, creator),
+        "DELETE FROM clipper.account_creator_flow WHERE account_id=%s AND flow_name=%s",
+        (account, flow_name),
     )
-    after = {"account_id": account, "creator_id": creator, "deleted": True}
+    after = {"account_id": account, "creator_id": creator, "flow_name": flow_name, "deleted": True}
     _audit(cursor, username, "delete_flow", row[0], after)
     return after

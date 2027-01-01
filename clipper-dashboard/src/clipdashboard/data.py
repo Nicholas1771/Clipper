@@ -80,8 +80,9 @@ def filters(
         parts = flow.split("/", 1)
         if len(parts) == 2 and not account:
             result["account"] = parts[0]
-        if len(parts) == 2 and not creator:
-            result["creator"] = parts[1]
+        result["flow_name"] = parts[1] if len(parts) == 2 else flow
+    else:
+        result["flow_name"] = ""
     return result
 
 
@@ -100,6 +101,9 @@ def _flow_where(alias: str, selection: dict[str, Any], *, at: str) -> tuple[str,
             params.extend([selection["creator"], selection["creator"]])
         else:
             params.append(selection["creator"])
+    if selection["flow_name"]:
+        clauses.append(f"{alias}.flow_name = %s")
+        params.append(selection["flow_name"])
     return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
 
@@ -118,6 +122,13 @@ def _host_alias_where(alias: str, selection: dict[str, Any], *, at: str) -> tupl
             f"WHERE c.streamer_name={alias}.creator AND c.creator_id=%s))"
         )
         params.extend([selection["creator"], selection["creator"]])
+    if selection["flow_name"]:
+        clauses.append(
+            f"EXISTS (SELECT 1 FROM clipper.clip flow_clip "
+            f"WHERE flow_clip.account_id={alias}.account_id AND flow_clip.run_id={alias}.run_id "
+            "AND flow_clip.flow_name=%s AND flow_clip.stage <> 'rejected')"
+        )
+        params.append(selection["flow_name"])
     return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
 
@@ -130,8 +141,8 @@ def filter_options(cursor: Any) -> dict[str, list[dict[str, str]]]:
         cursor, "SELECT creator_id AS creator, streamer_name AS name FROM clipper.creator ORDER BY creator_id",
     )
     flows = rows(
-        cursor, "SELECT account_id || '/' || creator_id AS flow, account_id AS account, creator_id AS creator "
-        "FROM clipper.account_creator_flow ORDER BY account_id, creator_id",
+        cursor, "SELECT account_id || '/' || flow_name AS flow, account_id AS account, creator_id AS creator "
+        "FROM clipper.account_creator_flow ORDER BY account_id, flow_name",
     )
     return {"accounts": accounts, "creators": creators, "flows": flows}
 
@@ -147,12 +158,16 @@ def runs(cursor: Any, selection: dict[str, Any]) -> list[dict[str, Any]]:
     if selection["creator"]:
         where.append("(c.creator_id = %s OR c.creator_name = %s)")
         params.extend([selection["creator"], selection["creator"]])
+    if selection["flow_name"]:
+        where.append("c.flow_name = %s")
+        params.append(selection["flow_name"])
     suffix = " WHERE " + " AND ".join(where) if where else ""
     query = (
         "SELECT c.account_id AS account, c.creator_id AS creator_id, "
-        "c.creator_name AS creator, c.account_id || '/' || c.creator_id AS flow, "
+        "c.creator_name AS creator, c.account_id || '/' || c.flow_name AS flow, "
         "c.platform, c.stage, c.slot_at AS time, c.run_id, c.queue_run_dir, "
-        "COALESCE(c.post_url, CASE WHEN c.stage='published' THEN c.source_clip_id ELSE c.error END, '') "
+        "c.post_url, "
+        "COALESCE(CASE WHEN c.stage='published' THEN c.source_clip_id ELSE c.error END, '') "
         "AS detail, "
         "COALESCE((SELECT sum(a.results) FROM clipper.reporting_apify a "
         "WHERE a.account_id=c.account_id AND a.run_id=c.run_id), 0) AS source_requests, "
@@ -160,7 +175,8 @@ def runs(cursor: Any, selection: dict[str, Any]) -> list[dict[str, Any]]:
         "WHERE a.account_id=c.account_id AND a.run_id=c.run_id) "
         "+ (SELECT count(*) FROM clipper.reporting_gemini a "
         "WHERE a.account_id=c.account_id AND a.run_id=c.run_id) AS api_requests, "
-        "(c.source_clip_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM clipper.reporting_apify a "
+        "(c.kind='clip' AND c.source_clip_id IS NOT NULL "
+        "AND NOT EXISTS (SELECT 1 FROM clipper.reporting_apify a "
         "WHERE a.account_id=c.account_id AND a.run_id=c.run_id)) AS sourced_from_cache "
         f"FROM clipper.clip c {suffix} "
     )
@@ -170,6 +186,13 @@ def runs(cursor: Any, selection: dict[str, Any]) -> list[dict[str, Any]]:
         row["group"] = STAGE_GROUPS.get(row["stage"], "other")
     result.sort(key=lambda row: row["time"], reverse=True)
     return result
+
+
+def missed_runs(cursor: Any, selection: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        run for run in runs(cursor, selection)
+        if run["stage"] in {"failed", "publish_uncertain", "skipped"}
+    ]
 
 
 def upcoming(cursor: Any, selection: dict[str, Any]) -> list[dict[str, Any]]:
@@ -185,10 +208,13 @@ def upcoming(cursor: Any, selection: dict[str, Any]) -> list[dict[str, Any]]:
     if creator:
         clauses.append("(c.creator_id=%s OR c.creator_name=%s)")
         params.extend([creator, creator])
+    if selection["flow_name"]:
+        clauses.append("c.flow_name=%s")
+        params.append(selection["flow_name"])
     return rows(
         cursor,
         "SELECT c.account_id AS account, c.creator_id, c.creator_name AS creator, "
-        "c.account_id || '/' || c.creator_id AS flow, c.platform, c.stage, c.slot_at AS time, c.run_id "
+        "c.account_id || '/' || c.flow_name AS flow, c.platform, c.stage, c.slot_at AS time, c.run_id "
         "FROM clipper.clip c WHERE " + " AND ".join(clauses) + " ORDER BY c.slot_at LIMIT 100",
         params,
     )
@@ -319,12 +345,20 @@ def overview(cursor: Any, now: datetime, selection: dict[str, Any]) -> dict[str,
         group: sum(run["group"] == group for run in all_runs)
         for group in ("published", "failed", "skipped", "upcoming", "other")
     }
+    missed = [run for run in all_runs if run["stage"] in {"failed", "publish_uncertain", "skipped"}]
+    scheduled = [
+        run for run in all_runs if run["stage"] not in {"rejected"}
+    ]
+    graph = overview_graph(cursor, now, selection)
     return {
         "period": selection["period"],
         "start": selection["start"],
         "filters": filter_options(cursor),
         "summary": {
             "posts": counts["published"],
+            "scheduled": len(scheduled),
+            "successful": counts["published"],
+            "missed": len(missed),
             "source_requests": cost["totals"]["source_requests"],
             "source_cost": cost["totals"]["search"],
             "ai_requests": cost["totals"]["ai_requests"],
@@ -336,18 +370,161 @@ def overview(cursor: Any, now: datetime, selection: dict[str, Any]) -> dict[str,
             "totals": cost["totals"],
             "daily": cost["daily"],
         },
+        "graphs": graph,
         "upcoming": upcoming(cursor, selection),
         "accounts": rows(
             cursor, "SELECT account_id AS account, status, instagram_account_name AS instagram, "
-            "youtube_account_name AS youtube FROM clipper.account ORDER BY account_id",
+            "youtube_account_name AS youtube FROM clipper.account"
+            + (" WHERE account_id=%s" if selection["account"] else "")
+            + " ORDER BY account_id",
+            (selection["account"],) if selection["account"] else None,
         ),
         "caches": rows(
-            cursor, "SELECT f.account_id AS account, f.creator_id AS creator, "
+            cursor, "SELECT f.account_id AS account, f.flow_name, "
+            "f.creator_id AS creator, "
             "jsonb_array_length(f.candidate_cache->'items') AS clips, "
             "f.candidate_cache_updated_at AS updated_at FROM clipper.account_creator_flow f "
-            "WHERE f.candidate_cache IS NOT NULL ORDER BY f.account_id, f.creator_id",
+            "WHERE f.candidate_cache IS NOT NULL"
+            + (" AND f.account_id=%s" if selection["account"] else "")
+            + (" AND f.creator_id=%s" if selection["creator"] else "")
+            + (" AND f.flow_name=%s" if selection["flow_name"] else "")
+            + " ORDER BY f.account_id, f.flow_name",
+            tuple(
+                value for value in (
+                    selection["account"] if selection["account"] else None,
+                    selection["creator"] if selection["creator"] else None,
+                    selection["flow_name"] if selection["flow_name"] else None,
+                ) if value is not None
+            ) or None,
         ),
     }
+
+
+def overview_graph(cursor: Any, now: datetime, selection: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    start = selection["start"]
+    period = selection["period"]
+    if period == "hour":
+        resolution, interval = "minute", timedelta(minutes=1)
+        trunc = "date_trunc('minute', %s)"
+    elif period == "today":
+        resolution, interval = "hour", timedelta(hours=1)
+        trunc = "date_trunc('hour', %s)"
+    elif period == "all":
+        resolution, interval = "month", None
+        trunc = "date_trunc('month', %s)"
+    else:
+        resolution, interval = "day", timedelta(days=1)
+        trunc = "date_trunc('day', %s)"
+    lower = start or (now.astimezone(TZ) - timedelta(days=3650))
+    upper = now.astimezone(TZ)
+
+    run_where = "c.slot_at >= %s AND c.stage <> 'rejected'"
+    params: list[Any] = [lower]
+    if selection["account"]:
+        run_where += " AND c.account_id=%s"
+        params.append(selection["account"])
+    if selection["creator"]:
+        run_where += " AND (c.creator_id=%s OR c.creator_name=%s)"
+        params.extend([selection["creator"], selection["creator"]])
+    if selection["flow_name"]:
+        run_where += " AND c.flow_name=%s"
+        params.append(selection["flow_name"])
+    slot_rows = rows(
+        cursor,
+        "SELECT c.slot_at, c.stage FROM clipper.clip c WHERE " + run_where,
+        params,
+    )
+
+    ai_where, ai_params = _host_alias_where("g", selection, at="occurred_at")
+    source_where, source_params = _host_alias_where("a", selection, at="occurred_at")
+    ai_buckets = rows(
+        cursor,
+        f"SELECT date_trunc('{resolution}', g.occurred_at::timestamptz AT TIME ZONE "
+        f"'America/New_York') AS bucket, "
+        "count(*) FILTER (WHERE g.finish_reason IN ('STOP','MAX_TOKENS')) AS success, "
+        "count(*) FILTER (WHERE COALESCE(g.unknown_reason,'') <> '' OR "
+        "(COALESCE(g.finish_reason,'')='' AND g.usage_json IS NULL)) AS failed "
+        "FROM clipper.reporting_gemini g" + ai_where + " GROUP BY 1",
+        ai_params,
+    )
+    source_buckets = rows(
+        cursor,
+        f"SELECT date_trunc('{resolution}', a.occurred_at::timestamptz AT TIME ZONE "
+        f"'America/New_York') AS bucket, "
+        "count(*) FILTER (WHERE a.results IS NOT NULL) AS success, "
+        "count(*) FILTER (WHERE a.results IS NULL) AS failed "
+        "FROM clipper.reporting_apify a" + source_where + " GROUP BY 1",
+        source_params,
+    )
+    buckets: dict[datetime, dict[str, int]] = {}
+
+    def bucket(value: datetime) -> datetime:
+        value = value.astimezone(TZ)
+        if resolution == "minute":
+            return value.replace(second=0, microsecond=0)
+        if resolution == "hour":
+            return value.replace(minute=0, second=0, microsecond=0)
+        if resolution == "month":
+            return value.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return value.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    for item in slot_rows:
+        row = buckets.setdefault(bucket(item["slot_at"]), {
+            "scheduled": 0, "successful": 0, "missed": 0,
+            "source_success": 0, "source_failed": 0, "ai_success": 0, "ai_failed": 0,
+        })
+        if item["stage"] in {
+            "pending", "queued", "source", "ai", "editor", "publisher", "publishing",
+            "published", "failed", "publish_uncertain", "skipped",
+        }:
+            row["scheduled"] += 1
+        if item["stage"] == "published":
+            row["successful"] += 1
+        elif item["stage"] in {"failed", "publish_uncertain", "skipped"}:
+            row["missed"] += 1
+    for item in source_buckets:
+        key = item["bucket"].replace(tzinfo=TZ) if item["bucket"].tzinfo is None else item["bucket"]
+        row = buckets.setdefault(bucket(key), {
+            "scheduled": 0, "successful": 0, "missed": 0,
+            "source_success": 0, "source_failed": 0, "ai_success": 0, "ai_failed": 0,
+        })
+        row["source_success"] += int(item["success"])
+        row["source_failed"] += int(item["failed"])
+    for item in ai_buckets:
+        key = item["bucket"].replace(tzinfo=TZ) if item["bucket"].tzinfo is None else item["bucket"]
+        row = buckets.setdefault(bucket(key), {
+            "scheduled": 0, "successful": 0, "missed": 0,
+            "source_success": 0, "source_failed": 0, "ai_success": 0, "ai_failed": 0,
+        })
+        row["ai_success"] += int(item["success"])
+        row["ai_failed"] += int(item["failed"])
+
+    if interval is not None:
+        current = bucket(lower)
+        last = bucket(upper)
+        while current <= last:
+            buckets.setdefault(current, {
+                "scheduled": 0, "successful": 0, "missed": 0,
+                "source_success": 0, "source_failed": 0, "ai_success": 0, "ai_failed": 0,
+            })
+            current += interval
+    return {
+        "resolution": resolution,
+        "posts": [bucket_label(key, resolution, values) for key, values in sorted(buckets.items())],
+        "requests": [bucket_label(key, resolution, values) for key, values in sorted(buckets.items())],
+    }
+
+
+def bucket_label(value: datetime, resolution: str, values: dict[str, int]) -> dict[str, Any]:
+    if resolution == "minute":
+        label = value.strftime("%Y%m%d %H%M")
+    elif resolution == "hour":
+        label = value.strftime("%Y%m%d %H")
+    elif resolution == "month":
+        label = value.strftime("%Y-%m")
+    else:
+        label = value.strftime("%Y%m%d")
+    return {"bucket": value.isoformat(), "label": label, **values}
 
 
 def clips(cursor: Any, selection: dict[str, Any]) -> list[dict[str, Any]]:
@@ -362,10 +539,13 @@ def clips(cursor: Any, selection: dict[str, Any]) -> list[dict[str, Any]]:
     if selection["creator"]:
         clauses.append("(c.creator_id=%s OR c.creator_name=%s)")
         params.extend([selection["creator"], selection["creator"]])
+    if selection["flow_name"]:
+        clauses.append("c.flow_name=%s")
+        params.append(selection["flow_name"])
     return rows(
         cursor,
         "SELECT c.account_id AS account, c.creator_id, c.creator_name AS creator, "
-        "c.account_id || '/' || c.creator_id AS flow, c.platform, c.source_clip_id AS clip_id, "
+        "c.account_id || '/' || c.flow_name AS flow, c.platform, c.source_clip_id AS clip_id, "
         "c.post_view_count AS views, c.published_at, c.post_views_checked_at AS checked_at, c.post_url "
         "FROM clipper.clip c WHERE " + " AND ".join(clauses) + " ORDER BY c.post_view_count DESC",
         params,
@@ -384,6 +564,14 @@ def errors(cursor: Any, selection: dict[str, Any]) -> dict[str, Any]:
     if selection["creator"]:
         event_clauses.append("creator_id=%s")
         event_params.append(selection["creator"])
+    if selection["flow_name"]:
+        event_clauses.append(
+            "EXISTS (SELECT 1 FROM clipper.clip flow_clip "
+            "WHERE flow_clip.account_id=error_event.account_id "
+            "AND flow_clip.run_id=error_event.run_id "
+            "AND flow_clip.flow_name=%s AND flow_clip.stage <> 'rejected')"
+        )
+        event_params.append(selection["flow_name"])
     event_where = " WHERE " + " AND ".join(event_clauses) if event_clauses else ""
     events = rows(
         cursor,
@@ -405,28 +593,38 @@ def errors(cursor: Any, selection: dict[str, Any]) -> dict[str, Any]:
     ai_where, ai_params = _host_alias_where("g", selection, at="occurred_at")
     ai_query = (
         "SELECT g.account_id AS account, g.creator, g.run_id, g.stage, "
-        "g.finish_reason, g.unknown_reason, g.occurred_at::timestamptz AS time "
-        "FROM clipper.reporting_gemini g" + ai_where
-        + " AND (g.finish_reason NOT IN ('STOP','MAX_TOKENS') OR g.unknown_reason <> 'complete') "
+        "c.platform, g.finish_reason, g.unknown_reason, g.occurred_at::timestamptz AS time "
+        "FROM clipper.reporting_gemini g LEFT JOIN clipper.clip c "
+        "ON c.account_id=g.account_id AND c.run_id=g.run_id AND c.stage <> 'rejected' " + ai_where
+        + " AND (COALESCE(g.unknown_reason,'') <> '' "
+        "OR (COALESCE(g.finish_reason,'')='' AND g.usage_json IS NULL)) "
         if ai_where else
         "SELECT g.account_id AS account, g.creator, g.run_id, g.stage, "
-        "g.finish_reason, g.unknown_reason, g.occurred_at::timestamptz AS time "
-        "FROM clipper.reporting_gemini g WHERE "
-        "(g.finish_reason NOT IN ('STOP','MAX_TOKENS') OR g.unknown_reason <> 'complete') "
+        "c.platform, g.finish_reason, g.unknown_reason, g.occurred_at::timestamptz AS time "
+        "FROM clipper.reporting_gemini g LEFT JOIN clipper.clip c "
+        "ON c.account_id=g.account_id AND c.run_id=g.run_id AND c.stage <> 'rejected' "
+        "WHERE COALESCE(g.unknown_reason,'') <> '' "
+        "OR (COALESCE(g.finish_reason,'')='' AND g.usage_json IS NULL) "
     )
     ai_errors.extend(rows(cursor, ai_query, ai_params))
     source_where, source_params = _host_alias_where("a", selection, at="occurred_at")
     source_errors = (
-        "SELECT a.account_id AS account, a.creator, a.run_id, a.occurred_at::timestamptz AS time "
-        "FROM clipper.reporting_apify a" + source_where + " AND a.results IS NULL"
+        "SELECT a.account_id AS account, a.creator, a.run_id, a.occurred_at::timestamptz AS time, "
+        "c.platform FROM clipper.reporting_apify a LEFT JOIN clipper.clip c "
+        "ON c.account_id=a.account_id AND c.run_id=a.run_id AND c.stage <> 'rejected' "
+        + source_where + " AND a.results IS NULL"
         if source_where else
-        "SELECT a.account_id AS account, a.creator, a.run_id, a.occurred_at::timestamptz AS time "
-        "FROM clipper.reporting_apify a WHERE a.results IS NULL"
+        "SELECT a.account_id AS account, a.creator, a.run_id, a.occurred_at::timestamptz AS time, "
+        "c.platform FROM clipper.reporting_apify a LEFT JOIN clipper.clip c "
+        "ON c.account_id=a.account_id AND c.run_id=a.run_id AND c.stage <> 'rejected' "
+        "WHERE a.results IS NULL"
     )
     search_errors.extend(rows(cursor, source_errors, source_params))
     for row in ai_errors:
         row["category"] = "ai"
-        row["error"] = f"{row.pop('finish_reason')}: {row.pop('unknown_reason')}"
+        finish = row.pop("finish_reason") or "No usable response"
+        reason = row.pop("unknown_reason")
+        row["error"] = f"{finish}: {reason}" if reason else finish
     for row in search_errors:
         row.update({"category": "search", "stage": "source", "error": "Search request usage was unavailable."})
 
@@ -467,7 +665,7 @@ def tables(cursor: Any, *, admin: bool = False) -> list[dict[str, Any]]:
 
 def table(
     cursor: Any, name: str, sort: str, direction: str, page: int, search: str,
-    *, admin: bool = False,
+    *, admin: bool = False, page_size: int = PAGE_SIZE,
 ) -> dict[str, Any]:
     if name not in readable_tables(cursor, include_views=admin):
         raise LookupError("Unknown table.")
@@ -479,12 +677,8 @@ def table(
             (name,),
         )
     ]
-    if not sort:
-        sort = next((column for column in DEFAULT_SORT if column in columns), columns[0])
-        direction = direction or "desc"
-    if sort not in columns:
+    if sort and sort != "none" and sort not in columns:
         raise LookupError("Unknown column.")
-    direction = "desc" if direction == "desc" else "asc"
     source = sql.SQL("FROM clipper.{} AS t").format(sql.Identifier(name))
     where, params = sql.SQL(""), []
     if search:
@@ -496,6 +690,23 @@ def table(
         params = [f"%{escaped}%", SECRET_VALUE, f"%{escaped}%"]
     cursor.execute(sql.SQL("SELECT count(*) ") + source + where, params)
     total = cursor.fetchone()[0]
+    if sort == "none":
+        cursor.execute(
+            sql.SQL("SELECT * ") + source + where + sql.SQL(" LIMIT %s OFFSET %s"),
+            [*params, page_size, page * page_size],
+        )
+        return {
+            "name": name, "columns": columns,
+            "rows": [dict(zip(columns, row)) for row in cursor.fetchall()],
+            "total": total, "page": page, "page_size": page_size,
+            "sort": "none", "direction": "",
+        }
+    if not sort:
+        sort = next((column for column in DEFAULT_SORT if column in columns), columns[0])
+        direction = direction or "desc"
+    if sort not in columns:
+        raise LookupError("Unknown column.")
+    direction = "desc" if direction == "desc" else "asc"
     order = sql.Identifier(sort)
     if sort in NUMERIC_TEXT:
         order = sql.SQL("NULLIF({}, '')::numeric").format(order)
@@ -504,11 +715,11 @@ def table(
         + sql.SQL(" ORDER BY {} {} NULLS LAST LIMIT %s OFFSET %s").format(
             order, sql.SQL(direction.upper()),
         ),
-        [*params, PAGE_SIZE, page * PAGE_SIZE],
+        [*params, page_size, page * page_size],
     )
     return {
         "name": name, "columns": columns,
         "rows": [dict(zip(columns, row)) for row in cursor.fetchall()],
-        "total": total, "page": page, "page_size": PAGE_SIZE, "sort": sort,
+        "total": total, "page": page, "page_size": page_size, "sort": sort,
         "direction": direction,
     }

@@ -78,6 +78,6 @@ def build_runtime(
         account=account,
         creators=creators_from_config(registry.effective_creators(account)),
         settings=load_settings() if settings is None else settings,
-        secrets=load_secrets() if secrets is None else secrets,
+        secrets=load_secrets(account_id=account["account_id"]) if secrets is None else secrets,
         youtube_selection_mode=registry.youtube_selection_mode(account),
     )

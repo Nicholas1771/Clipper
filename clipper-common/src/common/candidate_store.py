@@ -12,11 +12,11 @@ _IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
 _LOCK_ID = 1129072976
 
 
-def _validate(account: str, creator: str) -> None:
+def _validate(account: str, flow: str) -> None:
     if not isinstance(account, str) or not _IDENTIFIER.fullmatch(account):
         raise ValueError("A valid explicit account identifier is required.")
-    if not isinstance(creator, str) or not _IDENTIFIER.fullmatch(creator):
-        raise ValueError("A valid explicit creator identifier is required.")
+    if not isinstance(flow, str) or not _IDENTIFIER.fullmatch(flow):
+        raise ValueError("A valid explicit flow identifier is required.")
 
 
 @contextmanager
@@ -29,13 +29,13 @@ def _connection() -> Iterator:
         connection.close()
 
 
-def load_candidate_cache(account: str, creator: str) -> dict[str, Any] | None:
-    _validate(account, creator)
+def load_candidate_cache(account: str, flow: str) -> dict[str, Any] | None:
+    _validate(account, flow)
     with _connection() as connection, connection.cursor() as cursor:
         cursor.execute(
             "SELECT candidate_cache FROM clipper.account_creator_flow "
-            "WHERE account_id = %s AND creator_id = %s",
-            (account, creator),
+            "WHERE account_id = %s AND flow_name = %s",
+            (account, flow),
         )
         row = cursor.fetchone()
         if row is None or row[0] is None:
@@ -45,12 +45,12 @@ def load_candidate_cache(account: str, creator: str) -> dict[str, Any] | None:
             or not isinstance(row[0].get("items"), list)
             or any(not isinstance(item, dict) for item in row[0]["items"])
         ):
-            raise RuntimeError(f"Invalid candidate cache in PostgreSQL for {account}/{creator}.")
+            raise RuntimeError(f"Invalid candidate cache in PostgreSQL for {account}/{flow}.")
         return row[0]
 
 
-def save_candidate_cache(account: str, creator: str, payload: dict[str, Any]) -> None:
-    _validate(account, creator)
+def save_candidate_cache(account: str, flow: str, payload: dict[str, Any]) -> None:
+    _validate(account, flow)
     if (
         not isinstance(payload, dict) or not isinstance(payload.get("scope"), str)
         or not isinstance(payload.get("items"), list)
@@ -62,8 +62,8 @@ def save_candidate_cache(account: str, creator: str, payload: dict[str, Any]) ->
         cursor.execute(
             "UPDATE clipper.account_creator_flow SET candidate_cache = %s, "
             "candidate_cache_updated_at = now(), updated_at = now() "
-            "WHERE account_id = %s AND creator_id = %s",
-            (Json(payload), account, creator),
+            "WHERE account_id = %s AND flow_name = %s",
+            (Json(payload), account, flow),
         )
         if cursor.rowcount != 1:
-            raise ValueError(f"Creator flow {account}/{creator} does not exist.")
+            raise ValueError(f"Creator flow {account}/{flow} does not exist.")

@@ -45,7 +45,7 @@ Sourcing sets `source_clip_id` with the clip's stats (`source_account_name`, `so
 
 ## Run folder
 
-Media lives in an automatically derived flow queue: `data/queue/<account>/<creator>`. Each run folder is named `YYYYMMDD_HHMMSS_<author>_<clip_id>`.
+Media lives in an automatically derived flow queue: `data/queue/<account>/<flow>`. Each run folder is named `YYYYMMDD_HHMMSS_<author>_<clip_id>`.
 
 ```text
 <queue>/
@@ -70,7 +70,7 @@ Each creator flow stores its current slice of the account's Instagram and YouTub
 - The target count is the flow's `*_posts_per_day`. A plan built mid-day is scaled to the part of the window left, but never below `*_min_posts_per_day` while it is inside that window.
 - Slots are spread randomly but evenly over the window, at least `min_gap_minutes` apart (never less than 60 seconds). A full day that cannot fit raises an error.
 - Creators are assigned to slots randomly, in proportion to their quotas.
-- A creator has a single `account_creator_flow` pipeline row per account. Each platform has target/minimum quotas and an enabled flag. The next scheduler tick automatically starts newly enabled flows; disabled platforms do not receive work.
+- A flow has a stable `flow_name` and may share its creator with other flows in the same account. Each platform has target/minimum quotas and an enabled flag. The next scheduler tick automatically starts newly enabled flows; disabled platforms do not receive work.
 - A platform with no account name gets no slots.
 
 ### Dispatch

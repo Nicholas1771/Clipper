@@ -48,11 +48,6 @@ class SingleAttemptTests(unittest.TestCase):
             config.media_base_url = ""
             config.s3_bucket_name = ""
             config.s3_region = ""
-            config.r2_account_id = ""
-            config.r2_access_key_id = ""
-            config.r2_secret_access_key = ""
-            config.r2_bucket_name = ""
-            config.r2_public_base_url = ""
             runner = runner_module.QueuePublisherRunner(config)
             with mock.patch.object(runner, "_shared_slot_platforms", return_value=["instagram"]), \
                  mock.patch.object(runner_module, "publish_to_instagram") as publish, \

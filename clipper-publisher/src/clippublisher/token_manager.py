@@ -185,7 +185,7 @@ def replace_access_token(config: AppConfig, access_token: str) -> str:
     if not access_token:
         raise ValueError("Replacement Instagram token must not be empty.")
     if not config.facebook_app_id or not config.facebook_app_secret:
-        raise ValueError("app_settings.facebook_app_id and SSM facebook-app-secret are required to replace the token.")
+        raise ValueError("Account Facebook app ID and SSM account/shared Facebook app secret are required.")
     debug = _debug_token(config, access_token)
     if not debug.get("is_valid"):
         raise ValueError("Replacement Instagram token is invalid.")
@@ -233,7 +233,7 @@ def resolve_publish_access_token(config: AppConfig, *, force_refresh: bool = Fal
 
     if not config.facebook_app_id or not config.facebook_app_secret:
         raise InstagramTokenError(
-            "app_settings.facebook_app_id and SSM facebook-app-secret are required to validate "
+            "Account Facebook app ID and SSM account/shared Facebook app secret are required to validate "
             "the Instagram publishing token."
         )
 

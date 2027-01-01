@@ -90,6 +90,20 @@ class PlatformPlanTests(unittest.TestCase):
             hour = datetime.fromisoformat(slot["slot_at"]).hour
             self.assertTrue(9 <= hour < 12 if slot["creator_id"] == "first" else 14 <= hour < 22)
 
+    def test_same_creator_can_have_multiple_named_flows(self):
+        config = replace(
+            self.config,
+            creators=(
+                replace(self.config.creators[0], flow_name="primary-flow"),
+                replace(self.config.creators[0], flow_name="secondary-flow"),
+            ),
+        )
+        plan = build_platform_plan("sample", "instagram", config, self.now, rng=random.Random(9))
+        self.assertCountEqual(
+            ["primary-flow", "primary-flow", "secondary-flow", "secondary-flow"],
+            [slot["flow_name"] for slot in plan["slots"]],
+        )
+
     def test_rejects_bad_inputs(self):
         for account, platform, now in (
             ("../bad", "instagram", self.now),

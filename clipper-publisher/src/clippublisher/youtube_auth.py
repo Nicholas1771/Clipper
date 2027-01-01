@@ -49,7 +49,7 @@ def _wait_for_code(server: HTTPServer, expected_state: str, timeout: int) -> str
 
 def run_youtube_auth(config: AppConfig, *, timeout_seconds: int = 300) -> None:
     if not config.youtube_client_id or not config.youtube_client_secret:
-        raise RuntimeError("Set app_settings.youtube_client_id and SSM youtube-client-secret first.")
+        raise RuntimeError("Set the account YouTube client ID and SSM YouTube client secret first.")
 
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()

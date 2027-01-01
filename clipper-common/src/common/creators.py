@@ -15,6 +15,7 @@ class Creator:
     instagram_posts_per_day: int
     youtube_posts_per_day: float
     settings: dict[str, str]
+    flow_name: str = ""
     instagram_min_posts_per_day: int = 0
     youtube_min_posts_per_day: float = 0
     instagram_start_hour: int = 10
@@ -37,6 +38,7 @@ def creators_from_config(items: list[dict[str, Any]]) -> tuple[Creator, ...]:
             item["instagram_posts_per_day"],
             float(item["youtube_posts_per_day"]),
             item["settings"],
+            item.get("flow_name", item["id"]),
             item.get("instagram_min_posts_per_day", 0),
             float(item.get("youtube_min_posts_per_day", 0)),
             item.get("instagram_start_hour", 10),
@@ -63,12 +65,19 @@ def parse_csv(value: str) -> list[str]:
 
 
 def creator_payload(creator: Creator) -> dict[str, Any]:
-    return {"name": creator.name, "display_name": creator.display_name, "settings": creator.settings}
+    return {
+        "name": creator.name, "flow_name": creator.flow_name or creator.name,
+        "display_name": creator.display_name, "settings": creator.settings,
+    }
 
 
 def creator_for_run(creators: tuple[Creator, ...], run: dict[str, Any] | None) -> Creator:
     creator_id = run["creator_id"] if run else ""
-    creator = next((creator for creator in creators if creator.name == creator_id), None)
+    flow_name = run.get("flow_name") if run else ""
+    creator = next((
+        creator for creator in creators
+        if creator.name == creator_id and (not flow_name or creator.flow_name == flow_name)
+    ), None)
     if creator is None and run and not creator_id and len(creators) == 1:
         creator = creators[0]
     if creator is None:

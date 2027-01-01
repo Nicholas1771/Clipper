@@ -16,12 +16,6 @@ class AppConfig:
     facebook_app_id: str
     facebook_app_secret: str
     media_base_url: str
-    r2_account_id: str
-    r2_access_key_id: str
-    r2_secret_access_key: str
-    r2_bucket_name: str
-    r2_public_base_url: str
-    r2_key_prefix: str
     caption_prefix: str
     streamer_hashtag: str
     timezone_name: str
@@ -52,13 +46,10 @@ class AppConfig:
     def from_runtime(cls, runtime: Runtime, *, resolve_media_url: bool = True) -> "AppConfig":
         account, settings, secrets = runtime.account, runtime.settings, runtime.secrets
         queue_dir = runtime.queue_dir
-        r2_public_base_url = settings["r2_public_base_url"].rstrip("/")
         s3_bucket_name = settings["s3_bucket_name"].strip()
         s3_region = settings["s3_region"].strip()
-        media_base_url = settings["media_base_url"].strip().rstrip("/")
-        if r2_public_base_url:
-            media_base_url = r2_public_base_url
-        elif resolve_media_url and not media_base_url and not (s3_bucket_name and s3_region):
+        media_base_url = settings["s3_public_base_url"].strip().rstrip("/")
+        if resolve_media_url and not media_base_url and not (s3_bucket_name and s3_region):
             media_base_url = resolve_media_base_url(queue_dir)
 
         first_creator = runtime.creators[0] if runtime.creators else None
@@ -79,19 +70,13 @@ class AppConfig:
             queue_dir=queue_dir,
             ready_stability_seconds=settings["ready_stability_seconds"],
             instagram_user_id=account["instagram_user_id"] or "",
-            facebook_app_id=settings["facebook_app_id"],
+            facebook_app_id=account.get("facebook_app_id", settings.get("facebook_app_id", "")),
             facebook_app_secret=secrets["facebook_app_secret"],
             media_base_url=media_base_url,
-            r2_account_id=settings["r2_account_id"],
-            r2_access_key_id=secrets["r2_access_key_id"],
-            r2_secret_access_key=secrets["r2_secret_access_key"],
-            r2_bucket_name=settings["r2_bucket_name"],
-            r2_public_base_url=r2_public_base_url,
-            r2_key_prefix=settings["r2_key_prefix"].strip("/"),
-            caption_prefix=account["caption_prefix"] or "",
+            caption_prefix=creator_settings.get("CAPTION_PREFIX", ""),
             streamer_hashtag="",
             timezone_name="America/New_York",
-            youtube_client_id=settings["youtube_client_id"],
+            youtube_client_id=account.get("youtube_client_id", settings.get("youtube_client_id", "")),
             youtube_client_secret=secrets["youtube_client_secret"],
             youtube_privacy_status="public",
             youtube_category_id=creator_settings.get("YOUTUBE_CATEGORY_ID", "24"),

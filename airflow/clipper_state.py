@@ -15,7 +15,7 @@ SLOT_GRACE = timedelta(minutes=45)
 ACCOUNT_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
 CREATOR_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
 ACCOUNT_NAME_PATTERN = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9 _.-]{0,79}\Z")
-OPTIONAL_TEXT_COLUMNS = ("instagram_user_id", "caption_prefix", "alert_email_to")
+OPTIONAL_TEXT_COLUMNS = ("instagram_user_id", "alert_email_to")
 REQUIRED_CONFIG_KEYS = (
     "account_id",
     "instagram_account_name",
@@ -29,6 +29,11 @@ ACCOUNT_COLUMNS = (
     "youtube_account_name",
     *OPTIONAL_TEXT_COLUMNS,
     "owner_name",
+    "enabled",
+    "instagram_enabled",
+    "youtube_enabled",
+    "facebook_app_id",
+    "youtube_client_id",
 )
 REQUIRED_CREATOR_KEYS = (
     "creator_id",
@@ -47,6 +52,7 @@ CREATOR_COLUMNS = (
     "kick_branding_path",
 )
 FLOW_COLUMNS = (
+    "flow_name",
     "instagram_posts_per_day",
     "instagram_min_posts_per_day",
     "youtube_posts_per_day",
@@ -66,15 +72,18 @@ FLOW_COLUMNS = (
     "instagram_caption_file",
     "instagram_cover_image",
     "alert_cc_emails",
+    "caption_prefix",
+    "generate_caption_ai",
+    "enabled",
 )
 ACCOUNT_SELECT = (
     f"SELECT {', '.join('a.' + column for column in ACCOUNT_COLUMNS)}, "
-    "(SELECT json_agg(row_to_json(c) ORDER BY c.creator_id) FROM (SELECT "
+    "(SELECT json_agg(row_to_json(c) ORDER BY c.flow_name) FROM (SELECT "
     f"{', '.join('cr.' + column for column in CREATOR_COLUMNS)}, "
     f"{', '.join('f.' + column for column in FLOW_COLUMNS)}, "
     "json_build_object("
-    "'instagram', f.instagram_enabled, "
-    "'youtube', f.youtube_enabled"
+    "'instagram', f.enabled AND f.instagram_enabled, "
+    "'youtube', f.enabled AND f.youtube_enabled"
     ") AS flows "
     "FROM clipper.creator cr JOIN clipper.account_creator_flow f USING (creator_id) "
     "WHERE f.account_id = a.account_id) AS c) AS creators, a.status "
@@ -210,6 +219,13 @@ def _require_text(value: Any, name: str) -> str:
     return value.strip()
 
 
+def _require_identifier(value: Any, name: str) -> str:
+    result = _require_text(value, name).lower()
+    if not ACCOUNT_ID_PATTERN.fullmatch(result):
+        raise ValueError(f"{name} must use lowercase letters, digits, underscores, or hyphens.")
+    return result
+
+
 def overlay_asset_path(repo_root: Path, relative: Path) -> Path:
     return (repo_root / relative).resolve()
 
@@ -274,6 +290,7 @@ def effective_creators(config: dict[str, Any]) -> list[dict[str, Any]]:
     mode = youtube_selection_mode(config)
     result = []
     for creator in config["creators"]:
+        flow_name = creator.get("flow_name") or f"{config['account_id']}-{creator['creator_id']}"
         source_mode = creator.get(
             "youtube_source_mode",
             "instagram_top" if config.get("source_youtube_from_instagram_ranked") else "shared",
@@ -281,11 +298,13 @@ def effective_creators(config: dict[str, Any]) -> list[dict[str, Any]]:
         flows = creator.get("flows") or {}
         instagram = (
             creator["instagram_posts_per_day"]
-            if config["instagram_account_name"] and flows.get("instagram", True) else 0
+            if creator.get("enabled", True) and config.get("instagram_enabled", True)
+            and config["instagram_account_name"] and flows.get("instagram", True) else 0
         )
         youtube = (
             creator["youtube_posts_per_day"]
-            if config["youtube_account_name"] and flows.get("youtube", True) else 0.0
+            if creator.get("enabled", True) and config.get("youtube_enabled", True)
+            and config["youtube_account_name"] and flows.get("youtube", True) else 0.0
         )
         if source_mode == "shared":
             # Fractions remain only when ranked sourcing fell back because there is no Instagram account.
@@ -308,15 +327,21 @@ def effective_creators(config: dict[str, Any]) -> list[dict[str, Any]]:
             "YOUTUBE_SOURCE_MODE": source_mode,
             "YOUTUBE_SOURCE_DAYS": str(creator.get("youtube_source_days", 7)),
             "YOUTUBE_CATEGORY_ID": creator.get("youtube_category_id", "24"),
-            "INSTAGRAM_CAPTION_FILE": creator.get("instagram_caption_file") or "",
+            "INSTAGRAM_CAPTION_FILE": (
+                "" if creator.get("generate_caption_ai", True)
+                else creator.get("instagram_caption_file") or ""
+            ),
             "INSTAGRAM_COVER_IMAGE": creator.get("instagram_cover_image") or "",
-            "S3_KEY_PREFIX": f"{config['account_id']}/{creator['creator_id']}",
-            "QUEUE_DIR": f"data/queue/{config['account_id']}/{creator['creator_id']}",
+            "S3_KEY_PREFIX": f"{config['account_id']}/{flow_name}",
+            "QUEUE_DIR": f"data/queue/{config['account_id']}/{flow_name}",
+            "CAPTION_PREFIX": creator.get("caption_prefix") or "",
+            "GENERATE_CAPTION_AI": "true" if creator.get("generate_caption_ai", True) else "false",
         }
         if creator["kick_branding_path"]:
             settings["OVERLAY_IMAGE_PATH"] = creator["kick_branding_path"]
         result.append({
             "id": creator["creator_id"],
+            "flow_name": flow_name,
             "instagram_posts_per_day": instagram,
             "youtube_posts_per_day": youtube,
             "instagram_min_posts_per_day": creator.get("instagram_min_posts_per_day", 0),
@@ -341,6 +366,7 @@ def _validate_creator(
     legacy = {"download_video_files", "authorized_download_profiles"}
     unknown = set(item) - {*CREATOR_COLUMNS, *FLOW_COLUMNS, "flows", *legacy}
     missing = {*REQUIRED_CREATOR_KEYS, *{
+        "flow_name",
         "instagram_posts_per_day", "youtube_posts_per_day",
         "instagram_min_posts_per_day", "youtube_min_posts_per_day",
         "instagram_start_hour", "instagram_end_hour", "youtube_start_hour", "youtube_end_hour",
@@ -398,6 +424,9 @@ def _validate_creator(
         raise ValueError(f"{label}.youtube_end_hour must be later than its start.")
     return {
         "creator_id": creator_id,
+        "flow_name": _require_identifier(
+            item["flow_name"], f"{label}.flow_name",
+        ),
         "streamer_name": _require_text(item["streamer_name"], f"{label}.streamer_name"),
         "streamer_hashtag": _require_text(item["streamer_hashtag"], f"{label}.streamer_hashtag"),
         "instagram_posts_per_day": instagram_target,
@@ -429,6 +458,11 @@ def _validate_creator(
             item.get("instagram_cover_image"), f"{label}.instagram_cover_image",
         ),
         "alert_cc_emails": _require_list(item.get("alert_cc_emails", []), f"{label}.alert_cc_emails"),
+        "caption_prefix": _optional_text(item.get("caption_prefix"), f"{label}.caption_prefix"),
+        "generate_caption_ai": _require_bool(
+            item.get("generate_caption_ai", True), f"{label}.generate_caption_ai",
+        ),
+        "enabled": _require_bool(item.get("enabled", True), f"{label}.enabled"),
         "flows": {"instagram": flows.get("instagram", True), "youtube": flows.get("youtube", True)},
     }
 
@@ -446,6 +480,7 @@ def validate_account_config(
         "instagram_end_hour", "youtube_start_hour", "youtube_end_hour", "min_gap_minutes",
         "instagram_caption_file", "instagram_cover_image", "youtube_privacy_status",
         "youtube_category_id", "queue_dir", "s3_key_prefix", "platform_start_date",
+        "caption_prefix",
     }
     unknown = set(payload) - {*ACCOUNT_COLUMNS, "creators", *legacy_account_keys}
     missing = set(REQUIRED_CONFIG_KEYS) - set(payload)
@@ -504,6 +539,18 @@ def validate_account_config(
         normalized.setdefault("instagram_caption_file", payload.get("instagram_caption_file"))
         normalized.setdefault("instagram_cover_image", payload.get("instagram_cover_image"))
         normalized.setdefault("alert_cc_emails", [])
+        generated = f"{account_id}-{normalized['creator_id']}"
+        if len(generated) > 48:
+            import hashlib
+
+            generated = (
+                f"{account_id[:20]}-{normalized['creator_id'][:18]}-"
+                f"{hashlib.md5(f'{account_id}:{normalized['creator_id']}'.encode(), usedforsecurity=False).hexdigest()[:8]}"
+            )
+        normalized.setdefault("flow_name", generated)
+        normalized.setdefault("caption_prefix", payload.get("caption_prefix"))
+        normalized.setdefault("generate_caption_ai", True)
+        normalized.setdefault("enabled", True)
         creators_with_defaults.append(normalized)
     creators = sorted(
         (
@@ -521,8 +568,10 @@ def validate_account_config(
             {**creator, "youtube_source_mode": "shared"}
             for creator in creators
         ]
-    if len({creator["creator_id"] for creator in creators}) != len(creators):
-        raise ValueError("Each creator_id must be unique within an account.")
+    identities = {(creator["creator_id"], creator["flow_name"]) for creator in creators}
+    flow_names = {creator["flow_name"] for creator in creators}
+    if len(identities) != len(creators) or len(flow_names) != len(creators):
+        raise ValueError("Each flow_name must be unique within an account.")
 
     config = {
         "account_id": account_id,
@@ -530,6 +579,17 @@ def validate_account_config(
         "owner_name": _optional_text(payload.get("owner_name"), "owner_name") or account_id,
         "timezone": "America/New_York",
         **optional,
+        "enabled": _require_bool(payload.get("enabled", True), "enabled"),
+        "instagram_enabled": _require_bool(
+            payload.get("instagram_enabled", bool(names["instagram_account_name"])),
+            "instagram_enabled",
+        ),
+        "youtube_enabled": _require_bool(
+            payload.get("youtube_enabled", bool(names["youtube_account_name"])),
+            "youtube_enabled",
+        ),
+        "facebook_app_id": _optional_text(payload.get("facebook_app_id"), "facebook_app_id") or "",
+        "youtube_client_id": _optional_text(payload.get("youtube_client_id"), "youtube_client_id") or "",
         "creators": creators,
     }
     running = effective_creators(config)
@@ -575,7 +635,8 @@ def platform_is_stopped(cursor: Any, account_id: str, platform: str) -> bool:
     if platform not in {"instagram", "youtube"}:
         raise ValueError("Invalid platform.")
     cursor.execute(
-        f"SELECT status = 'paused' OR {platform}_account_name IS NULL FROM clipper.account WHERE account_id = %s",
+        f"SELECT NOT enabled OR NOT {platform}_enabled OR status = 'paused' "
+        f"OR {platform}_account_name IS NULL FROM clipper.account WHERE account_id = %s",
         (account_id,),
     )
     row = cursor.fetchone()
@@ -594,7 +655,7 @@ def platform_workflows_active(account_id: str, local_date: date) -> bool:
             if cursor.fetchone()[0] is None:
                 raise RuntimeError("PostgreSQL account schema is missing; apply the current Airflow migrations.")
             cursor.execute(
-                "SELECT status = 'active' FROM clipper.account WHERE account_id = %s",
+                "SELECT enabled AND status = 'active' FROM clipper.account WHERE account_id = %s",
                 (account_id,),
             )
             row = cursor.fetchone()
@@ -655,12 +716,16 @@ def create_ad_hoc_clip_run(
     slot_at: datetime,
     creator_id: str,
     creator_name: str,
+    flow_name: str = "",
     platform: str,
 ) -> str:
     if not ACCOUNT_ID_PATTERN.fullmatch(account_id):
         raise ValueError("Invalid account identifier.")
     if not CREATOR_ID_PATTERN.fullmatch(creator_id):
         raise ValueError("Invalid creator identifier.")
+    flow_name = flow_name or f"{account_id}-{creator_id}"
+    if not ACCOUNT_ID_PATTERN.fullmatch(flow_name):
+        raise ValueError("Invalid flow name.")
     if not isinstance(local_date, date) or isinstance(local_date, datetime):
         raise ValueError("A local calendar date is required.")
     if slot_at.tzinfo is None or slot_at.utcoffset() is None:
@@ -685,8 +750,8 @@ def create_ad_hoc_clip_run(
                 cursor.execute(
                     "INSERT INTO clipper.clip "
                     "(run_id, account_id, local_date, slot_key, slot_at, kind, stage, "
-                    "platform, creator_id, creator_name) "
-                    "VALUES (%s, %s, %s, %s, %s, 'clip', 'queued', %s, %s, %s)",
+                    "platform, creator_id, creator_name, flow_name) "
+                    "VALUES (%s, %s, %s, %s, %s, 'clip', 'queued', %s, %s, %s, %s)",
                     (
                         run_id,
                         account_id,
@@ -696,6 +761,7 @@ def create_ad_hoc_clip_run(
                         platform,
                         creator_id,
                         creator_name.strip(),
+                        flow_name,
                     ),
                 )
     finally:
@@ -881,7 +947,7 @@ def active_accounts() -> list[str]:
     try:
         with connection.cursor() as cursor:
             cursor.execute(
-                f"{ACCOUNT_SELECT} WHERE status = ANY(%s) ORDER BY account_id",
+                f"{ACCOUNT_SELECT} WHERE status = ANY(%s) AND enabled ORDER BY account_id",
                 (list(PROVISIONED_STATUSES),),
             )
             rows = cursor.fetchall()

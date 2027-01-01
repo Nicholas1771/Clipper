@@ -13,7 +13,9 @@ from clipper_state import (
 )
 
 
-def create_run(account_id: str, creator_id: str, requested_platform: str) -> str:
+def create_run(
+    account_id: str, creator_id: str, requested_platform: str, flow_name: str = "",
+) -> str:
     if not account_id or not creator_id:
         raise ValueError("An account ID and creator ID are required.")
     registered = get_account(account_id)
@@ -25,9 +27,17 @@ def create_run(account_id: str, creator_id: str, requested_platform: str) -> str
     if registered["status"] not in PROVISIONED_STATUSES:
         raise ValueError(f"Account {account_id} is not active.")
 
-    creator = next((item for item in effective_creators(account) if item["id"] == creator_id), None)
-    if creator is None:
+    matches = [item for item in effective_creators(account) if item["id"] == creator_id]
+    if flow_name:
+        matches = [item for item in matches if item["flow_name"] == flow_name]
+    if len(matches) != 1:
+        if len(matches) > 1:
+            raise ValueError(
+                f"Creator {creator_id} has multiple flows; provide one of: "
+                + ", ".join(sorted(item["flow_name"] for item in matches)),
+            )
         raise ValueError(f"Creator {creator_id} is not configured for account {account_id}.")
+    creator = matches[0]
 
     platform = requested_platform.strip().lower()
     if platform not in {"instagram", "youtube"}:
@@ -48,14 +58,15 @@ def create_run(account_id: str, creator_id: str, requested_platform: str) -> str
         slot_at=local_now,
         creator_id=creator["id"],
         creator_name=creator["settings"]["STREAMER_NAME"],
+        flow_name=creator["flow_name"],
         platform=platform,
     )
 
 
 def main() -> int:
-    if len(sys.argv) != 4:
-        raise SystemExit("Usage: clipper_adhoc.py <account-id> <creator-id> <platform>")
-    print(create_run(sys.argv[1], sys.argv[2], sys.argv[3]))
+    if len(sys.argv) not in {4, 5}:
+        raise SystemExit("Usage: clipper_adhoc.py <account-id> <creator-id> <platform> [flow-name]")
+    print(create_run(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else ""))
     return 0
 
 

@@ -115,6 +115,27 @@ class AccountConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Fractional"):
             clipper_state.validate_account_config(config)
 
+    def test_same_creator_requires_distinct_flow_names(self) -> None:
+        config = valid_config()
+        first = config["creators"][0]
+        first["flow_name"] = "primary-flow"
+        config["creators"].append({
+            **first, "flow_name": "secondary-flow",
+        })
+        normalized = clipper_state.validate_account_config(config)
+        self.assertEqual(2, len(normalized["creators"]))
+        config["creators"][1]["flow_name"] = config["creators"][0]["flow_name"]
+        with self.assertRaisesRegex(ValueError, "flow_name"):
+            clipper_state.validate_account_config(config)
+
+    def test_long_legacy_identifiers_generate_valid_flow_name(self) -> None:
+        config = valid_config()
+        config["account_id"] = "a" * 48
+        config["creators"][0]["creator_id"] = "b" * 48
+        config["creators"][0].pop("flow_name", None)
+        normalized = clipper_state.validate_account_config(config)
+        self.assertLessEqual(len(normalized["creators"][0]["flow_name"]), 48)
+
     def test_creator_columns_become_run_settings(self) -> None:
         config = valid_config()
         config["creators"] = [valid_creator(

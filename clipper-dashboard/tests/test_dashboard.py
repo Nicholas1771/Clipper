@@ -45,7 +45,9 @@ class DashboardTests(unittest.TestCase):
             datetime(2026, 12, 31, 15, 0, tzinfo=timezone.utc),
             "hour", flow="sample/one",
         )
-        self.assertEqual(("sample", "one"), (selection["account"], selection["creator"]))
+        self.assertEqual(("sample", "", "one"), (
+            selection["account"], selection["creator"], selection["flow_name"],
+        ))
         self.assertEqual(
             datetime(2026, 12, 31, 9, 0),
             selection["start"].replace(tzinfo=None),
@@ -59,6 +61,16 @@ class DashboardTests(unittest.TestCase):
             with patch.object(data, "rows", return_value=[{"name": "run_id"}]), self.assertRaises(LookupError):
                 data.table(cursor, "clip", "run_id; DROP TABLE x", "asc", 0, "")
         cursor.execute.assert_not_called()
+
+    def test_table_view_supports_unsorted_custom_page_size(self):
+        cursor = MagicMock()
+        cursor.description = [("run_id",)]
+        cursor.fetchone.side_effect = [(30,)]
+        cursor.fetchall.side_effect = [[("run",)] * 20]
+        with patch.object(data, "readable_tables", return_value=["clip"]):
+            with patch.object(data, "rows", return_value=[{"name": "run_id"}]):
+                result = data.table(cursor, "clip", "none", "", 0, "", page_size=20)
+        self.assertEqual(("none", 20), (result["sort"], result["page_size"]))
 
     def test_server_is_read_only_and_redacts_responses(self):
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
@@ -134,7 +146,8 @@ class DashboardTests(unittest.TestCase):
         }
         self.assertNotIn("download_video_files", admin.creator_payload(creator))
         flow = admin.flow_payload({
-            "account_id": "sample", "creator_id": "one",
+            "flow_name": "sample-main", "account_id": "sample", "creator_id": "one",
+            "enabled": True, "caption_prefix": "Prefix", "generate_caption_ai": True,
             "instagram_enabled": True, "instagram_min_posts_per_day": 2,
             "instagram_posts_per_day": 4, "instagram_start_hour": 9, "instagram_end_hour": 20,
             "youtube_enabled": True, "youtube_min_posts_per_day": 1,
@@ -146,6 +159,7 @@ class DashboardTests(unittest.TestCase):
             "instagram_cover_upload": None, "alert_cc_emails": ["cc@example.com"],
         })
         self.assertEqual(30, flow["youtube_source_days"])
+        self.assertEqual("sample-main", flow["flow_name"])
         with self.assertRaisesRegex(ValueError, "minimum posts"):
             admin.flow_payload({**flow, "instagram_min_posts_per_day": 5})
 
@@ -235,6 +249,25 @@ class DashboardTests(unittest.TestCase):
             )
         self.assertEqual(1, result["counts"]["schedule"])
         self.assertEqual(1, result["total"])
+
+    def test_overview_graph_uses_requested_resolution(self):
+        cursor = MagicMock()
+        selection = data.filters(datetime.now(timezone.utc), "hour", flow="sample/main")
+        with patch.object(data, "rows") as query:
+            query.side_effect = [[], [], []]
+            graph = data.overview_graph(cursor, datetime.now(timezone.utc), selection)
+        self.assertEqual("minute", graph["resolution"])
+        self.assertGreaterEqual(len(graph["posts"]), 60)
+
+    def test_named_flow_filter_reaches_runs_and_clips_queries(self):
+        cursor = MagicMock()
+        selection = data.filters(datetime.now(timezone.utc), "7d", flow="sample/main")
+        with patch.object(data, "rows", return_value=[]) as query:
+            data.runs(cursor, selection)
+            self.assertIn("c.flow_name = %s", query.call_args.args[1])
+            query.reset_mock()
+            data.clips(cursor, selection)
+            self.assertIn("c.flow_name=%s", query.call_args.args[1])
 
 
 if __name__ == "__main__":

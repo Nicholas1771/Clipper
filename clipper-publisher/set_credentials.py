@@ -47,13 +47,15 @@ def _exchange_instagram_token(account_id: str) -> None:
     replace_access_token(config, _hidden_input("New Instagram user token (input hidden): ").strip())
 
 
-def _authorize_youtube() -> None:
+def _authorize_youtube(account_id: str) -> None:
     from clippublisher.youtube_auth import run_youtube_auth
-    from common.settings import load_secrets, load_settings
+    from common.settings import load_secrets
+    from common.runtime import load_runtime
 
+    runtime = load_runtime(account_id)
     run_youtube_auth(SimpleNamespace(
-        youtube_client_id=load_settings()["youtube_client_id"],
-        youtube_client_secret=load_secrets()["youtube_client_secret"],
+        youtube_client_id=runtime.account.get("youtube_client_id", runtime.settings.get("youtube_client_id", "")),
+        youtube_client_secret=load_secrets(account_id)["youtube_client_secret"],
     ))
 
 
@@ -74,7 +76,7 @@ def main() -> None:
         elif args.platform == "instagram":
             _exchange_instagram_token(args.account_id)
         else:
-            _authorize_youtube()
+            _authorize_youtube(args.account_id)
     print(f"Stored {args.platform} credentials in PostgreSQL for {args.account_id}.")
 
 

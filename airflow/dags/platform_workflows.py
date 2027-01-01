@@ -134,9 +134,11 @@ def resolve_run(account: str, platform: str, **context: Any) -> str:
         creator = str(conf.get("creator_id") or context["params"].get("creator_id") or "").strip().lower()
         if not creator:
             raise ValueError("Provide creator_id for an ad-hoc clip.")
-        run_id = _run(
-            ["sudo", "-n", "/usr/local/sbin/clipper-airflow-adhoc", account, creator, platform], 90,
-        )
+        command = ["sudo", "-n", "/usr/local/sbin/clipper-airflow-adhoc", account, creator, platform]
+        flow_name = str(conf.get("flow_name") or context["params"].get("flow_name") or "").strip().lower()
+        if flow_name:
+            command.append(flow_name)
+        run_id = _run(command, 90)
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("No clip run ID was supplied.")
     run = get_clip_run(run_id)
@@ -451,7 +453,10 @@ def make_pipeline(account: str, platform: str) -> DAG:
         start_date=datetime(2024, 1, 1, tzinfo=timezone.utc),
         schedule=None,
         catchup=False,
-        params={"creator_id": Param("", type="string", description="Creator for a manual standalone clip.")},
+        params={
+            "creator_id": Param("", type="string", description="Creator for a manual standalone clip."),
+            "flow_name": Param("", type="string", description="Named flow when a creator has multiple flows."),
+        },
         default_args={"owner": "clipper", "retries": 0, "on_failure_callback": capture_task_failure},
         # Runs are independent per account/creator; the worker pool still controls
         # actual CPU concurrency.

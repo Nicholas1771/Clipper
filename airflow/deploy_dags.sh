@@ -40,6 +40,8 @@ sudo -u postgres psql -v ON_ERROR_STOP=1 -d clipper_state <<'SQL'
 DROP TABLE IF EXISTS clipper.credential_state;
 DROP TABLE IF EXISTS clipper.platform_daily_plans;
 SQL
+sudo -u airflow env PYTHONPATH="$migration_dir" \
+  /var/lib/airflow/venv/bin/python - < "$repo_root/airflow/sync_airflow_errors.py"
 rm -rf -- "$migration_dir"
 trap - EXIT
 

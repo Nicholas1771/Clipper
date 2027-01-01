@@ -64,7 +64,6 @@ class AccountRegistryIntegrationTests(unittest.TestCase):
         self.addCleanup(settings_patch.stop)
         secrets = dict.fromkeys(
             ("facebook_app_secret", "youtube_client_secret", "google_api_key", "litescrape_api_key"), "secret")
-        secrets.update(dict.fromkeys(("r2_access_key_id", "r2_secret_access_key"), ""))
         patcher = patch("common.runtime.load_secrets", return_value=secrets)
         patcher.start()
         self.addCleanup(patcher.stop)

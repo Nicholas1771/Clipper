@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -46,7 +47,9 @@ class SetCredentialsTests(unittest.TestCase):
     def test_youtube_authorize_runs_oauth_with_the_stored_client(self):
         calls = []
         with patch.object(sys, "argv", ["set_credentials", "sample", "youtube", "--authorize"]), \
-             patch("common.settings.load_settings", return_value={"youtube_client_id": "client"}), \
+             patch("common.runtime.load_runtime", return_value=SimpleNamespace(
+                 account={"youtube_client_id": "client"}, settings={},
+             )), \
              patch("common.settings.load_secrets", return_value={"youtube_client_secret": "secret"}), \
              patch("clippublisher.youtube_auth.run_youtube_auth",
                    side_effect=lambda config: calls.append(

@@ -12,8 +12,6 @@ SECRET_PARAMETERS = (
     "facebook-app-secret",
     "youtube-client-secret",
     "litescrape-api-key",
-    "r2-access-key-id",
-    "r2-secret-access-key",
     "alert-email-username",
     "alert-email-password",
 )
@@ -32,7 +30,7 @@ def load_settings() -> dict[str, Any]:
         connection.close()
 
 
-def load_secrets() -> dict[str, str]:
+def load_secrets(account_id: str = "") -> dict[str, str]:
     """Secrets keyed by parameter name with underscores; a parameter that does not exist is empty."""
     import boto3
     from botocore.exceptions import ClientError
@@ -47,4 +45,15 @@ def load_secrets() -> dict[str, str]:
                 raise
             value = ""
         secrets[name.replace("-", "_")] = value.strip()
+        if account_id and name in {"facebook-app-secret", "youtube-client-secret"}:
+            try:
+                account_value = client.get_parameter(
+                    Name=f"/clipper/prod/accounts/{account_id}/{name}", WithDecryption=True,
+                )["Parameter"]["Value"].strip()
+            except ClientError as error:
+                if error.response.get("Error", {}).get("Code") != "ParameterNotFound":
+                    raise
+            else:
+                if account_value:
+                    secrets[name.replace("-", "_")] = account_value
     return secrets

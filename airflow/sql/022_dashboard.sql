@@ -67,7 +67,8 @@ GRANT SELECT ON
 TO clipperweb;
 REVOKE SELECT ON clipper.account_creator_flow FROM clipperweb;
 GRANT SELECT (
-    account_id, creator_id, instagram_posts_per_day, instagram_min_posts_per_day,
+    account_id, flow_name, creator_id, caption_prefix, generate_caption_ai, enabled,
+    instagram_posts_per_day, instagram_min_posts_per_day,
     youtube_posts_per_day, youtube_min_posts_per_day, instagram_enabled, youtube_enabled,
     instagram_start_hour, instagram_end_hour, youtube_start_hour, youtube_end_hour,
     min_gap_minutes, lookback_hours, minimum_view_count, youtube_source_mode,
@@ -82,8 +83,9 @@ GRANT USAGE ON SCHEMA clipper TO clipperadmin;
 GRANT SELECT ON ALL TABLES IN SCHEMA clipper TO clipperadmin;
 GRANT INSERT, UPDATE, DELETE ON clipper.account, clipper.creator, clipper.account_creator_flow TO clipperadmin;
 GRANT INSERT, UPDATE (
-    account_id, instagram_account_name, youtube_account_name, status,
-    instagram_user_id, caption_prefix, owner_name, alert_email_to,
+    account_id, instagram_account_name, youtube_account_name, status, enabled,
+    instagram_enabled, youtube_enabled, facebook_app_id, youtube_client_id,
+    instagram_user_id, owner_name, alert_email_to,
     instagram_access_token, instagram_token_type, instagram_page_id,
     instagram_token_expires_at, instagram_token_source, instagram_updated_at,
     youtube_refresh_token, youtube_updated_at

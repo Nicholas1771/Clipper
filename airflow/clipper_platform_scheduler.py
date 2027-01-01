@@ -100,30 +100,30 @@ def dispatch_one(account_id: str, platform: str, now: datetime) -> list[dict[str
                     return []
                 expire_platform_slots(cursor, account_id, platform, now)
                 cursor.execute(
-                    "SELECT creator_id, run_id, slot_key, stage, platform FROM clipper.clip "
+                    "SELECT flow_name, run_id, slot_key, stage, platform FROM clipper.clip "
                     "WHERE account_id=%s AND stage = ANY(%s) "
                     "ORDER BY slot_at, run_id",
                     (account_id, list(ACTIVE_STAGES)),
                 )
                 active = cursor.fetchall()
-                blocked_creators = {str(row[0] or "") for row in active}
-                working_creators = {
+                blocked_flows = {str(row[0] or "") for row in active}
+                working_flows = {
                     str(row[0] or "") for row in active if row[3] in WORKING_STAGES
                 }
                 retry = [
                     {"run_id": run_id}
-                    for creator, run_id, slot_key, stage, run_platform in active
-                    if stage == "queued" and run_platform == platform and str(creator or "") not in working_creators
+                    for flow_name, run_id, slot_key, stage, run_platform in active
+                    if stage == "queued" and run_platform == platform and str(flow_name or "") not in working_flows
                 ]
                 cursor.execute(
-                    "WITH first_per_creator AS ("
-                    "SELECT DISTINCT ON (creator_id) run_id, creator_id, slot_at "
+                    "WITH first_per_flow AS ("
+                    "SELECT DISTINCT ON (flow_name) run_id, flow_name, slot_at "
                     "FROM clipper.clip WHERE account_id=%s AND slot_key LIKE %s "
                     "AND platform=%s AND stage='pending' AND slot_at <= %s AND slot_at >= %s "
-                    "AND NOT (creator_id = ANY(%s)) "
-                    "ORDER BY creator_id, slot_at, run_id) "
-                    "SELECT run_id, slot_at FROM first_per_creator ORDER BY slot_at, run_id FOR UPDATE",
-                    (account_id, prefix, platform, now, now - SLOT_GRACE, list(blocked_creators)),
+                    "AND NOT (flow_name = ANY(%s)) "
+                    "ORDER BY flow_name, slot_at, run_id) "
+                    "SELECT run_id, slot_at FROM first_per_flow ORDER BY slot_at, run_id FOR UPDATE",
+                    (account_id, prefix, platform, now, now - SLOT_GRACE, list(blocked_flows)),
                 )
                 pending = cursor.fetchall()
                 queued = list(retry)

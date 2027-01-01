@@ -94,15 +94,14 @@ def make_runtime(repo_root: Path, *, account=None, settings=None) -> Runtime:
         creators=(CREATOR,),
         settings={
             "ready_stability_seconds": 0, "facebook_app_id": "app", "youtube_client_id": "client",
-            "media_base_url": "", "r2_account_id": "", "r2_bucket_name": "", "r2_public_base_url": "",
-            "r2_key_prefix": "processing", "s3_bucket_name": "", "s3_region": "", "s3_public_base_url": "",
+            "media_base_url": "", "s3_bucket_name": "", "s3_region": "", "s3_public_base_url": "",
             "s3_key_prefix": "processing", "instagram_insights_api_version": "v24.0",
             "gemini_model": "gemini-2.5-flash-lite", "gemini_timeout_seconds": 180,
             **(settings or {}),
         },
         secrets={
             "facebook_app_secret": "app-secret", "youtube_client_secret": "client-secret",
-            "r2_access_key_id": "", "r2_secret_access_key": "", "google_api_key": "",
+            "google_api_key": "",
         },
         repo_root=repo_root,
     )

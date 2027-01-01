@@ -114,7 +114,6 @@ class SecretsTests(unittest.TestCase):
 
         secrets = self.load(get_parameter)
         self.assertEqual("google-api-key", secrets["google_api_key"])
-        self.assertEqual("", secrets["r2_access_key_id"])
 
     def test_other_ssm_errors_are_not_treated_as_unset(self):
         def get_parameter(client_error, **kwargs):

@@ -60,6 +60,8 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | `instagram_user_id` | `text?` | Required with `instagram_account_name` |
 | `owner_name` | `text` | Account owner, displayed in admin |
 | `alert_email_to` | `text` | Account-specific alert recipient |
+| `enabled`, `instagram_enabled`, `youtube_enabled` | `boolean` | Account and per-platform operational enablement |
+| `facebook_app_id`, `youtube_client_id` | `text` | Account-specific platform client identifiers; matching client secrets are account-specific SSM SecureStrings |
 | `caption_prefix` | `text?` | Text placed before captions |
 | `create_datetime_utc` | `timestamp` | Registration time, UTC |
 
@@ -74,7 +76,7 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | `kick_branding_path` | `text?` | Uploaded overlay in the dashboard asset store or a repository overlay |
 | `create_datetime_utc` | `timestamp` | Added time, UTC |
 
-**`account_creator_flow`**: one pipeline state row per account and creator. Key: `account_id`, `creator_id`. It owns each platform's minimum and target quota, posting window, minimum gap, source lookback/minimum views, YouTube source mode/category, Instagram caption/cover assets, alert CC addresses, enablement, candidate cache and current plan. There are no start-date fields: the next scheduler tick uses an enabled flow automatically. Plan fields contain only the current per-creator slot slice; `clip` retains history. Queue folders are derived as `data/queue/<account>/<creator>`, and media object prefixes include both IDs. Disabling one platform skips its future unclaimed runs; a working run cannot be disabled.
+**`account_creator_flow`**: one named pipeline per account. Key: `account_id`, `flow_name`; multiple named flows may use the same creator. It owns each platform's minimum and target quota, posting window, minimum gap, source lookback/minimum views, YouTube source mode/category, AI/custom caption mode, caption prefix, Instagram caption/cover assets, alert CC addresses, enablement, candidate cache and current plan. There are no start-date fields: the next scheduler tick uses an enabled flow automatically. `clip.flow_name` records the flow on every run. Plan fields contain only the current flow slot slice; `clip` retains history. Queue folders are derived as `data/queue/<account>/<flow>`, and media object prefixes include both IDs. Disabling one platform skips its future unclaimed runs; a working run cannot be disabled.
 
 ## Host settings
 
@@ -85,10 +87,10 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | Sourcing | `source_attempts_per_slot`, `allow_download_bypass` |
 | AI | `gemini_model`, `watermark_model`, `kick_placement_model`, `context_model`, `gemini_timeout_seconds` |
 | Editing | `title_prefix`, `source_contrast`, `source_sharpness`, `watermark_top_y`, `watermark_bottom_y`, `watermark_opacity`, `watermark_size`, `watermark_font_file`, `watermark_font_name`, `kick_overlay_top_y`, `kick_overlay_bottom_y`, `trim_start_seconds`, `trim_end_seconds`, `audio_pitch_scale` |
-| Publishing | `ready_stability_seconds`, `facebook_app_id`, `youtube_client_id`, `instagram_insights_api_version`, `post_view_threshold`, `media_base_url`, `r2_*`, `s3_*` |
+| Publishing | `ready_stability_seconds`, `instagram_insights_api_version`, `post_view_threshold`, shared `s3_*` settings |
 | Email | `alert_email_enabled`, `alert_email_smtp_host`, `alert_email_smtp_port`, `alert_email_use_tls`, `alert_email_from`, `alert_email_to`, `alert_email_timeout_seconds` |
 
-**Account credentials** are typed columns on `account`: `instagram_access_token`, `instagram_token_type`, `instagram_page_id`, `instagram_token_expires_at`, `instagram_token_source`, `instagram_updated_at`, `youtube_refresh_token`, `youtube_updated_at`. Token values are AES-GCM ciphertext with a `v1:` prefix; the 32-byte key is in SSM. Metadata remains typed and public dashboard access to the account table is limited to its four display/status columns.
+**Account credentials** are typed columns on `account`: `instagram_access_token`, `instagram_token_type`, `instagram_page_id`, `instagram_token_expires_at`, `instagram_token_source`, `instagram_updated_at`, `youtube_refresh_token`, `youtube_updated_at`. Token values are AES-GCM ciphertext with a `v1:` prefix; the 32-byte key is in SSM. Facebook and YouTube client IDs are account columns; their client secrets are account-specific SecureStrings under `/clipper/prod/accounts/<account>/` with shared-parameter fallback. Metadata remains typed and public dashboard access to the account table is limited to safe display/status columns.
 
 ## Runs and publishing
 

@@ -4,10 +4,10 @@ A public, read-only dashboard is served at `https://<host>/`. The Admin tab has 
 
 | Page | Shows |
 |---|---|
-| Overview | Posts, source and AI request totals and costs; supports Last Hour, Today, 7/30/90 Days and All Time, plus Account/Creator/Flow filters |
-| Runs | Filtered run history, request counts, cache origin and an upcoming-runs view |
+| Overview | Scheduled/successful/missed post totals, source and AI request totals/costs, minute/hour/day/month graphs, and Account/Creator/Flow filters |
+| Runs | Summary plus completed and missed run lists, request counts, cache origin, post URL, and an upcoming-runs view |
 | Top clips | Filtered published posts with recorded view counts and links |
-| Errors | Runs, Airflow, Schedule, AI and Search errors with the same period and flow filters |
+| Errors | Runs, Airflow, Schedule, AI and Search errors with the same period and flow filters; deployment backfills recent Airflow log failures |
 | Admin dropdown | Grouped Account, Creator, Flow and App Settings editors; analytics-rich Costs, mobile State selector, and Audit Log |
 
 ## Figures
@@ -16,6 +16,8 @@ A public, read-only dashboard is served at `https://<host>/`. The Admin tab has 
 - AI calls that Gemini refused cost nothing. The few calls with no usable response are estimated at the average of similar calls.
 - AWS is estimated with `FIXED_COSTS` in `clipper-dashboard/src/clipdashboard/data.py` until billing state needs its own source.
 - Data is cached for 30 seconds and the page refreshes every minute.
+- Analytics list views default to 10 rows, sortable on each field with ascending/descending/unsorted states and selectable 10/20/50/100-page sizes.
+- Timeframes are buttons on desktop and a dropdown on mobile. Times use `YYYYMMDD HHMMSS.SSS` in `America/New_York`.
 
 ## Security
 

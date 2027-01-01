@@ -26,6 +26,18 @@ class AdHocRunTests(unittest.TestCase):
         self.assertEqual("instagram", kwargs["platform"])
         self.assertIsInstance(kwargs["local_date"], date)
         self.assertIsInstance(kwargs["slot_at"], datetime)
+        self.assertTrue(kwargs["flow_name"])
+
+    def test_multiple_creator_flows_require_a_name(self) -> None:
+        config = valid_config()
+        config["creators"].append({**config["creators"][0], "flow_name": "secondary"})
+        account = {"status": "active", "config": config}
+        with patch.object(clipper_adhoc, "get_account", return_value=account), \
+             patch.object(clipper_adhoc, "create_ad_hoc_clip_run") as create:
+            with self.assertRaisesRegex(ValueError, "multiple flows"):
+                clipper_adhoc.create_run("sampleclips", "samplecreator", "instagram")
+            clipper_adhoc.create_run("sampleclips", "samplecreator", "instagram", "secondary")
+        self.assertEqual("secondary", create.call_args.kwargs["flow_name"])
 
     def test_requires_exactly_one_platform(self) -> None:
         account = {"status": "active", "config": valid_config()}

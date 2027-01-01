@@ -77,14 +77,14 @@ def search_usage(
     return SearchUsage(requests, unknown_calls, estimated_cost if requests else None)
 
 
-def cache_remaining_text(creator_id: str, *, compact: bool = False) -> str:
+def cache_remaining_text(flow_name: str, *, compact: bool = False) -> str:
     label = "Search cache count" if compact else "Clips remaining in cache"
     try:
-        payload = candidate_store.load_candidate_cache(current_account(), creator_id)
+        payload = candidate_store.load_candidate_cache(current_account(), flow_name)
         count = len(payload["items"]) if payload is not None else 0
         return f"{label}: {count:,}\n"
     except (ValueError, RuntimeError, psycopg2.Error) as error:
-        logger.warning("Could not count cached clips for creator %s: %s", creator_id or "<unknown>", error)
+        logger.warning("Could not count cached clips for flow %s: %s", flow_name or "<unknown>", error)
         return f"{label}: unknown (cache could not be read)\n"
 
 
@@ -101,7 +101,7 @@ def publish_usage_details(
 
 def _publish_usage_details(queue_dir: Path, run_dir: Path | None, *, replay: bool, compact: bool) -> str:
     run = run_store.run_for_folder(run_dir) if run_dir is not None else None
-    creator_id = run["creator_id"] if run else ""
+    flow_name = run.get("flow_name") or run.get("creator_id") if run else ""
     if replay:
         usage_text = SearchUsage().email_text("run", compact=compact)
     elif run:
@@ -122,4 +122,4 @@ def _publish_usage_details(queue_dir: Path, run_dir: Path | None, *, replay: boo
         )
     from common.gemini_usage import gemini_publish_details
 
-    return usage_text + cache_remaining_text(creator_id, compact=compact) + "\nGemini AI\n" + gemini_publish_details(queue_dir, run_dir)
+    return usage_text + cache_remaining_text(flow_name, compact=compact) + "\nGemini AI\n" + gemini_publish_details(queue_dir, run_dir)

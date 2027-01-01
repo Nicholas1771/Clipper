@@ -14,7 +14,9 @@ const state = {
     costs: { period: "30d", account: "", creator: "", flow: "" },
   },
   sorts: {},
-  table: { name: "", sort: "", direction: "", page: 0, q: "" },
+  tablePages: {},
+  pageSizes: {},
+  table: { name: "", sort: "", direction: "", page: 0, q: "", page_size: 10 },
   admin: null,
 };
 
@@ -51,9 +53,18 @@ async function loadAdminSession() {
 const money = (value) => value > 0 && value < 0.01 ? "<$0.01" : "$" + Number(value || 0).toFixed(2);
 const integer = (value) => Number(value || 0).toLocaleString();
 const percent = (value) => value == null ? "—" : Number(value).toFixed(1) + "%";
-const when = (value) => value ? new Date(value).toLocaleString("en-CA", {
-  timeZone: TZ, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
-}) : "";
+const pad = (value, length = 2) => String(value).padStart(length, "0");
+const when = (value) => {
+  if (!value) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(value));
+  const get = (name) => parts.find((part) => part.type === name)?.value || "";
+  return get("year") + get("month") + get("day") + " "
+    + get("hour") + get("minute") + get("second") + "."
+    + pad(new Date(value).getUTCMilliseconds(), 3);
+};
 const badge = (value) => el("span", { class: "badge " + value }, String(value || "").replaceAll("_", " "));
 const sum = (list, pick) => list.reduce((total, item) => total + (Number(pick(item)) || 0), 0);
 
@@ -69,29 +80,57 @@ function link(value) {
     ? el("a", { href: value, target: "_blank", rel: "noopener noreferrer" }, value) : null;
 }
 
+function defaultSort(columns) {
+  const keys = columns.map((column) => column[0]);
+  return (["time", "published_at", "occurred_at", "account", "creator", "platform"].find((key) => keys.includes(key))
+    || keys[0]) + "";
+}
+
 function grid(id, columns, rows, empty = "Nothing to show.", limit = Infinity) {
   if (!rows.length) return el("div", { class: "table-wrap" }, el("div", { class: "empty" }, empty));
-  const sort = state.sorts[id];
+  const initial = defaultSort(columns);
+  const sort = state.sorts[id] === undefined
+    ? { key: initial, dir: initial === "account" || initial === "creator" || initial === "platform" ? 1 : -1 }
+    : state.sorts[id];
   const sorted = sort ? [...rows].sort((a, b) => {
     const x = a[sort.key] ?? "", y = b[sort.key] ?? "";
     return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y))) * sort.dir;
   }) : rows;
   const wrap = el("div", { class: "table-wrap" });
-  const draw = () => wrap.replaceWith(grid(id, columns, rows, empty, limit));
+  const container = el("div", { class: "grid-view" }, wrap);
+  const pageSize = state.pageSizes[id] || Math.min(10, limit);
+  const page = Math.min(state.tablePages[id] || 0, Math.max(0, Math.ceil(sorted.length / pageSize) - 1));
+  const draw = () => container.replaceWith(grid(id, columns, rows, empty, limit));
   const head = columns.map(([key, label, options = {}]) => el("th", {
     class: options.num ? "num" : "",
     onclick: () => {
-      state.sorts[id] = { key, dir: sort && sort.key === key ? -sort.dir : (options.num ? -1 : 1) };
+      if (!sort || sort.key !== key) state.sorts[id] = { key, dir: key === "time" || options.num ? -1 : 1 };
+      else if (sort.dir < 0) state.sorts[id] = { key, dir: 1 };
+      else state.sorts[id] = null;
+      state.tablePages[id] = 0;
       draw();
     },
   }, label + (sort && sort.key === key ? (sort.dir > 0 ? " ▲" : " ▼") : "")));
-  const body = sorted.slice(0, limit).map((row) => el("tr", {}, columns.map(([key, , options = {}]) => {
+  const visible = sorted.slice(page * pageSize, Math.min(page * pageSize + pageSize, limit));
+  const body = visible.map((row) => el("tr", {}, columns.map(([key, , options = {}]) => {
     const value = row[key];
     const content = options.render ? options.render(value, row) : String(value ?? "");
     return el("td", { class: options.num ? "num" : "" }, content);
   })));
+  const pages = Math.max(1, Math.ceil(Math.min(sorted.length, limit) / pageSize));
+  const footer = el("div", { class: "pager" },
+    select("Rows per page", String(pageSize), [10, 20, 50, 100]
+      .filter((size) => size <= limit)
+      .map((size) => [String(size), String(size)]),
+    (value) => { state.pageSizes[id] = Number(value); state.tablePages[id] = 0; draw(); }),
+    el("button", { type: "button", disabled: page === 0,
+      onclick: () => { state.tablePages[id] = page - 1; draw(); } }, "Previous"),
+    "Page " + (page + 1) + " of " + pages,
+    el("button", { type: "button", disabled: page + 1 >= pages,
+      onclick: () => { state.tablePages[id] = page + 1; draw(); } }, "Next"));
+  container.append(footer);
   wrap.append(el("table", {}, el("thead", {}, el("tr", {}, head)), el("tbody", {}, body)));
-  return wrap;
+  return container;
 }
 
 const text = (value) => {
@@ -121,32 +160,70 @@ function apiQuery(path, filters) {
 function analyticsFilters(name, options, extra = []) {
   const current = state.analytics[name];
   const update = (key) => (value) => { current[key] = value; render(); };
-  return el("div", { class: "filters" },
-    ...RANGES.map(([key, label]) => el("button", {
-      type: "button", class: key === current.period ? "active" : "", onclick: () => update("period")(key),
-    }, label)),
-    select("Account", current.account, [["", "All Accounts"],
-      ...options.accounts.map((item) => [item.account, item.account])], update("account")),
-    select("Creator", current.creator, [["", "All Creators"],
-      ...options.creators.map((item) => [item.creator, item.creator + " · " + item.name])], update("creator")),
-    select("Flow", current.flow, [["", "All Flows"],
-      ...options.flows.map((item) => [item.flow, item.flow])], update("flow")),
-    ...extra);
+  let accountFlows = options.flows.filter((flow) =>
+    !current.account || flow.account === current.account);
+  if (current.creator && !accountFlows.some((flow) => flow.creator === current.creator)) current.creator = "";
+  const relationshipFlows = accountFlows.filter((flow) =>
+    (!current.creator || flow.creator === current.creator));
+  const validCreatorIds = new Set(relationshipFlows.map((flow) => flow.creator));
+  const validAccountIds = new Set(
+    options.flows.filter((flow) => !current.creator || flow.creator === current.creator)
+      .map((flow) => flow.account),
+  );
+  const creators = options.creators.filter((creator) =>
+    (!current.account || validCreatorIds.has(creator.creator)));
+  const accounts = options.accounts.filter((account) =>
+    (!current.creator || validAccountIds.has(account.account)));
+  if (current.flow && !options.flows.some((flow) =>
+    flow.flow === current.flow
+    && (!current.account || flow.account === current.account)
+    && (!current.creator || flow.creator === current.creator))) current.flow = "";
+  return el("div", { class: "filter-panel" },
+    el("div", { class: "filter-group timeframe-group" }, el("strong", {}, "Timeframe"),
+      el("div", { class: "timeframe-buttons" }, ...RANGES.map(([key, label]) => el("button", {
+        type: "button", class: key === current.period ? "active" : "", onclick: () => update("period")(key),
+      }, label))),
+      el("div", { class: "timeframe-mobile" },
+        select("Timeframe", current.period, RANGES, update("period")))),
+    el("div", { class: "filter-group stats-group" }, el("strong", {}, "Stats"),
+      select("Account", current.account, [["", "All Accounts"],
+        ...accounts.map((item) => [item.account, item.account])], update("account")),
+      select("Creator", current.creator, [["", "All Creators"],
+        ...creators.map((item) => [item.creator, item.creator + " · " + item.name])], update("creator")),
+      select("Flow", current.flow, [["", "All Flows"],
+        ...relationshipFlows.map((item) => [item.flow, item.flow])], update("flow")),
+      ...extra));
 }
 
-function chart(days, series, format) {
-  const max = Math.max(1e-9, ...days.map((day) => sum(series, (s) => day[s[0]])));
-  const bars = days.map((day) => {
-    const title = day.day + "\n" + series.map((s) => s[1] + ": " + format(day[s[0]] || 0)).join("\n");
-    return el("div", { class: "bar", title }, series.map(([key, , colour]) => {
+function chart(rows, series, format, title = "Trend") {
+  const max = Math.max(1, ...rows.flatMap((row) => series.map((item) => Number(row[item[0]]) || 0)));
+  const label = (row) => row.label || row.day || row.bucket;
+  const bars = rows.map((row) => {
+    const details = label(row) + "\n" + series.map((s) => s[1] + ": " + format(row[s[0]] || 0)).join("\n");
+    const bar = el("button", { type: "button", class: "bar", "aria-label": details }, series.map(([key, , colour]) => {
       const part = el("span", { class: colour });
-      part.style.height = ((day[key] || 0) / max) * 100 + "%";
+      part.style.height = ((row[key] || 0) / max) * 100 + "%";
       return part;
     }));
+    const tip = el("span", { class: "chart-tooltip", role: "tooltip" }, details);
+    bar.append(tip);
+    bar.addEventListener("click", () => {
+      document.querySelectorAll(".bar.selected").forEach((item) => item.classList.remove("selected"));
+      bar.classList.add("selected");
+    });
+    bar.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") bar.classList.remove("selected");
+    });
+    return bar;
   });
-  return el("div", {}, el("div", { class: "chart" }, bars),
+  const scale = [max, Math.round(max / 2), 0];
+  return el("div", { class: "chart-shell" }, el("h3", {}, title),
+    el("div", { class: "chart-y" }, scale.map((value) => el("span", {}, format(value)))),
+    el("div", { class: "chart-y-title" }, format === money ? "CAD" : "Count"),
+    el("div", { class: "chart" }, bars),
+    el("div", { class: "chart-x-label" }, label(rows[0] || {}) + " → " + label(rows.at(-1) || {})),
     el("div", { class: "legend" }, series.map(([, label, colour]) =>
-      el("span", {}, el("i", { class: colour }), label)), el("span", {}, "Daily trend")));
+      el("span", {}, el("i", { class: colour }), label))));
 }
 
 async function overview() {
@@ -155,18 +232,24 @@ async function overview() {
   return [
     el("h2", {}, "Overview"), analyticsFilters("overview", info.filters),
     el("div", { class: "cards" },
-      card("Posts", integer(summary.posts), integer(summary.failed) + " failed · " + integer(summary.skipped) + " skipped"),
+      card("Scheduled Posts", integer(summary.scheduled), "Posts planned or completed in this range"),
+      card("Successful Posts", integer(summary.successful), "Published"),
+      card("Missed Posts", integer(summary.missed), "Failed, uncertain, or skipped"),
       card("Source Requests", integer(summary.source_requests), "TikTok provider requests"),
       card("Source Cost", money(summary.source_cost), "CAD"),
       card("AI Requests", integer(summary.ai_requests), "Gemini calls"),
       card("AI Cost", money(summary.ai_cost), "CAD")),
+    el("h2", {}, "Graphs"),
     el("div", { class: "grid" },
-      el("div", {}, el("h2", {}, "Posts and requests per day"),
-        chart(info.costs.daily, [
-          ["ai_requests", "AI Requests", "c1"], ["source_requests", "Source Requests", "c2"],
-        ], integer)),
-      el("div", {}, el("h2", {}, "Cost per day"),
-        chart(info.costs.daily, [["ai", "AI", "c1"], ["search", "Search", "c2"]], money))),
+      chart(info.graphs.posts, [
+        ["scheduled", "Scheduled", "c3"], ["successful", "Successful", "c2"], ["missed", "Missed", "c-bad"],
+      ], integer, "Posts · " + info.graphs.resolution + " resolution"),
+      chart(info.graphs.requests, [
+        ["source_success", "Successful", "c1"], ["source_failed", "Failed", "c-bad"],
+      ], integer, "Source Requests · " + info.graphs.resolution + " resolution"),
+      chart(info.graphs.requests, [
+        ["ai_success", "Successful", "c2"], ["ai_failed", "Failed", "c-warn"],
+      ], integer, "AI Requests · " + info.graphs.resolution + " resolution")),
     el("div", { class: "grid" },
       el("div", {}, el("h2", {}, "Upcoming Runs"), grid("overview-upcoming", [
         ["time", "Time", { render: when }], ["account", "Account"], ["creator", "Creator"],
@@ -176,8 +259,8 @@ async function overview() {
         ["account", "Account"], ["instagram", "Instagram"], ["youtube", "YouTube"],
         ["status", "Status", { render: badge }],
       ], info.accounts))),
-    el("h2", {}, "Clips Waiting in Cache"), grid("overview-cache", [
-      ["account", "Account"], ["creator", "Creator"], ["clips", "Clips", { num: true }],
+    el("h2", {}, "Cached Clips"), grid("overview-cache", [
+      ["account", "Account"], ["flow_name", "Flow"], ["creator", "Creator"], ["clips", "Clips", { num: true }],
       ["updated_at", "Updated", { render: when }],
     ], info.caches),
   ];
@@ -189,14 +272,15 @@ async function runs() {
     get(apiQuery("/api/overview", state.analytics.runs)),
   ]);
   const filter = state.analytics.runs;
-  const matching = all.filter((run) => !filter.group || run.group === filter.group);
+  const matching = all.filter((run) => run.group !== "upcoming");
   const pivot = new Map();
   for (const run of matching) {
-    if (!pivot.has(run.flow)) pivot.set(run.flow, {
-      flow: run.flow, account: run.account, creator: run.creator || run.creator_id,
+    const key = [run.account, run.creator || run.creator_id, run.platform].join("|");
+    if (!pivot.has(key)) pivot.set(key, {
+      account: run.account, creator: run.creator || run.creator_id, platform: run.platform,
       total: 0, published: 0, failed: 0, skipped: 0, upcoming: 0, source_requests: 0, api_requests: 0,
     });
-    const row = pivot.get(run.flow);
+    const row = pivot.get(key);
     row.total += 1;
     row[run.group] += 1;
     row.source_requests += Number(run.source_requests || 0);
@@ -205,29 +289,35 @@ async function runs() {
   const groups = [...pivot.values()].map((row) => ({
     ...row, success: row.published + row.failed ? 100 * row.published / (row.published + row.failed) : null,
   }));
-  const extra = select("Outcome", filter.group, [["", "All Outcomes"],
-    ...["published", "failed", "skipped", "upcoming", "other"].map((value) => [value, value])],
-  (value) => { filter.group = value; render(); });
   return [
-    el("h2", {}, "Runs"), analyticsFilters("runs", info.filters, [extra]),
+    el("h2", {}, "Runs"), analyticsFilters("runs", info.filters),
     el("h2", {}, "Upcoming Runs"), grid("runs-upcoming", [
-      ["time", "Time", { render: when }], ["flow", "Flow"], ["platform", "Platform"],
-      ["stage", "Stage", { render: badge }], ["run_id", "Run"],
+      ["time", "Time", { render: when }], ["account", "Account"], ["creator", "Creator"], ["platform", "Platform"],
+      ["stage", "Stage", { render: badge }],
     ], info.upcoming, "No upcoming runs."),
-    el("h2", {}, "Flow Summary"), grid("runs-pivot", [
-      ["flow", "Flow"], ["total", "Total", { num: true }], ["published", "Published", { num: true }],
+    el("h2", {}, "Summary"), grid("runs-pivot", [
+      ["account", "Account"], ["creator", "Creator"], ["platform", "Platform"],
+      ["total", "Total", { num: true }], ["published", "Published", { num: true }],
       ["failed", "Failed", { num: true }], ["skipped", "Skipped", { num: true }],
       ["upcoming", "Upcoming", { num: true }], ["source_requests", "Source Requests", { num: true }],
       ["api_requests", "API Requests", { num: true }],
       ["success", "Success", { num: true, render: percent }],
     ], groups),
-    el("h2", {}, "Runs (" + matching.length + ")"), grid("runs", [
-      ["time", "Time", { render: when }], ["flow", "Flow"], ["platform", "Platform"],
+    el("h2", {}, "Runs"), grid("runs", [
+      ["time", "Time", { render: when }], ["account", "Account"], ["creator", "Creator"], ["platform", "Platform"],
       ["stage", "Stage", { render: badge }], ["source_requests", "Source Requests", { num: true }],
       ["api_requests", "API Requests", { num: true }],
       ["sourced_from_cache", "From Cache", { render: (value) => value ? "Yes" : "No" }],
-      ["detail", "Detail", { render: text }], ["run_id", "Run"],
-    ], matching, "No runs match these filters.", 1000),
+      ["post_url", "Post URL", { render: (value) => link(value) || "" }],
+      ["detail", "Detail", { render: text }],
+    ], matching.filter((run) => run.stage !== "published" && !["pending"].includes(run.stage)).concat(
+      matching.filter((run) => run.stage === "published")
+    ), "No runs match these filters.", 1000),
+    el("h2", {}, "Missed Runs"), grid("missed-runs", [
+      ["time", "Time", { render: when }], ["account", "Account"], ["creator", "Creator"], ["platform", "Platform"],
+      ["stage", "Stage", { render: badge }], ["detail", "Reason", { render: text }],
+    ], matching.filter((run) => ["failed", "publish_uncertain", "skipped"].includes(run.stage)),
+    "No missed runs in this range.", 1000),
   ];
 }
 
@@ -267,8 +357,8 @@ async function errors() {
       el("h2", {}, label + " Errors"), el("span", { class: "badge" }, String(result.counts[key]))),
     grid("errors-" + key, [
       ["time", "Time", { render: when }], ["account", "Account"], ["creator", "Creator"],
-      ["platform", "Platform"], ["stage", "Stage"], ["run_id", "Run"], ["task_id", "Task"],
-      ["error", "Error", { render: text }], ["log_url", "Log", { render: (value) => value ? text(value) : "" }],
+      ["platform", "Platform"], ["stage", "Stage"], ["run_id", "Run"],
+      ["error", "Error", { render: text }],
     ], result.sections[key], "No " + label.toLowerCase() + " errors in this range.", 500)));
   }
   return [
@@ -347,7 +437,7 @@ async function tables(tableName = "") {
   }
   const query = new URLSearchParams({
     name: current.name, sort: current.sort, direction: current.direction,
-    page: current.page, q: current.q,
+    page: current.page, q: current.q, page_size: current.page_size,
   });
   const result = await get((full ? "/api/admin/table?" : "/api/table?") + query);
   const options = list.map((item) => [item.name, item.name + " (" + integer(item.rows) + ")"]);
@@ -357,8 +447,13 @@ async function tables(tableName = "") {
   });
   const head = result.columns.map((column) => el("th", {
     onclick: () => {
-      current.direction = result.sort === column && result.direction === "asc" ? "desc" : "asc";
-      current.sort = column;
+      if (result.sort === column && result.direction === "asc") {
+        current.sort = "none";
+        current.direction = "";
+      } else {
+        current.direction = result.sort === column ? "asc" : "desc";
+        current.sort = column;
+      }
       current.page = 0;
       render();
     },
@@ -366,7 +461,8 @@ async function tables(tableName = "") {
   const body = result.rows.map((row) => el("tr", {}, result.columns.map((column) => {
     const value = row[column];
     if (value === null) return el("td", { class: "muted" }, "—");
-    const shown = typeof value === "object" ? JSON.stringify(value) : String(value);
+    const isTime = /(_at|_date|datetime)$/.test(column) && /^\d{4}-\d{2}-\d{2}/.test(String(value));
+    const shown = isTime ? when(value) : typeof value === "object" ? JSON.stringify(value) : String(value);
     return el("td", { class: "long", title: "Click for the full value",
       onclick: () => show(column, value) }, shown.slice(0, 120));
   })));
@@ -387,6 +483,9 @@ async function tables(tableName = "") {
     el("div", { class: "table-wrap" }, el("table", {}, el("thead", {}, el("tr", {}, head)),
       el("tbody", {}, body)), result.rows.length ? null : el("div", { class: "empty" }, "No rows.")),
     el("div", { class: "pager" },
+      select("Rows per page", String(current.page_size),
+        [10, 20, 50, 100].map((size) => [String(size), String(size)]),
+        (value) => { current.page_size = Number(value); current.page = 0; render(); }),
       el("button", { type: "button", disabled: current.page === 0, onclick: turn(-1) }, "Previous"),
       "Page " + (current.page + 1) + " of " + pages,
       el("button", { type: "button", disabled: current.page + 1 >= pages, onclick: turn(1) }, "Next")),
@@ -435,8 +534,12 @@ function editor(kind, schema, record, existing, configuration, title = "") {
   const form = el("form", { class: "editor" });
   const groups = new Map();
 
-  if (!existing && kind === "creator") {
-    const sync = el("input", { type: "checkbox", checked: true });
+  if (kind === "creator") {
+    const derived = !existing || [
+      values.streamer_name, values.streamer_hashtag, values.keyword_filter,
+      ...(values.source_hashtags || []),
+    ].every((value) => !value || value === values.creator_id);
+    const sync = el("input", { type: "checkbox", checked: derived });
     const syncLabel = el("label", { class: "wide sync-option" }, sync,
       el("span", {}, "Use creator ID for name, hashtag, and keyword filter"));
     const apply = () => {
@@ -453,6 +556,7 @@ function editor(kind, schema, record, existing, configuration, title = "") {
     });
     sync.addEventListener("change", apply);
     form.append(syncLabel);
+    form._creatorSync = sync;
   }
 
   for (const [fieldName, specification] of Object.entries(schema)) {
@@ -497,23 +601,61 @@ function editor(kind, schema, record, existing, configuration, title = "") {
       specification.help ? el("small", {}, specification.help) : null);
     group.append(label);
   }
-  for (const group of groups.values()) form.append(group);
+  if (kind === "flow") {
+    const buckets = { base: [], instagram: [], youtube: [] };
+    for (const group of groups.values()) {
+      const name = group.querySelector("legend").textContent;
+      if (name.startsWith("Instagram")) buckets.instagram.push(group);
+      else if (name.startsWith("YouTube")) buckets.youtube.push(group);
+      else buckets.base.push(group);
+    }
+    buckets.base.forEach((group) => form.append(group));
+    for (const [name, platformGroups] of [["Instagram", buckets.instagram], ["YouTube", buckets.youtube]]) {
+      if (!platformGroups.length) continue;
+      form.append(el("details", { class: "platform-section" },
+        el("summary", {}, name + " Configuration"), ...platformGroups));
+    }
+  } else {
+    groups.forEach((group) => form.append(group));
+  }
 
   const updateConditionalGroups = () => {
     for (const fieldset of form.querySelectorAll("fieldset")) {
       const legend = fieldset.querySelector("legend").textContent;
       const disabled = (
-        legend === "YouTube Source" && inputs.youtube_source_mode?.value !== "instagram_top"
-        || legend === "Instagram Output" && inputs.instagram_enabled && !inputs.instagram_enabled.checked
+        legend === "Flow" && inputs.enabled && !inputs.enabled.checked
+        || legend === "Instagram" && inputs.enabled && (!inputs.enabled.checked || !inputs.instagram_enabled.checked)
+        || legend === "Instagram Window" && inputs.enabled && (!inputs.enabled.checked || !inputs.instagram_enabled.checked)
+        || legend === "Instagram Custom Caption" && (
+          inputs.generate_caption_ai?.checked || !inputs.enabled?.checked || !inputs.instagram_enabled?.checked
+        )
+        || legend === "YouTube" && inputs.enabled && (!inputs.enabled.checked || !inputs.youtube_enabled.checked)
+        || legend === "YouTube Window" && inputs.enabled && (!inputs.enabled.checked || !inputs.youtube_enabled.checked)
+        || legend === "YouTube Source" && (
+          !inputs.enabled?.checked || !inputs.youtube_enabled?.checked
+          || inputs.youtube_source_mode?.value !== "instagram_top"
+        )
       );
       fieldset.classList.toggle("disabled-group", disabled);
       for (const control of fieldset.querySelectorAll("input, select, textarea")) {
-        if (control !== inputs.youtube_source_mode) control.disabled = disabled || (
+        const enablingControl = control === inputs.enabled
+          || control === inputs.flow_name
+          || control === inputs.account_id
+          || control === inputs.creator_id
+          || control === inputs.instagram_enabled
+          || control === inputs.youtube_enabled
+          || control === inputs.generate_caption_ai
+          || control === inputs.youtube_source_mode;
+        if (!enablingControl) control.disabled = disabled || (
           existing && control === inputs.account_id
-        ) || (existing && control === inputs.creator_id);
+        ) || (existing && control === inputs.creator_id) || (existing && control === inputs.flow_name)
+          || (kind === "creator" && form._creatorSync?.checked
+            && ["streamer_name", "streamer_hashtag", "source_hashtags", "keyword_filter"]
+              .includes(Object.keys(inputs).find((key) => inputs[key] === control)));
       }
     }
   };
+  form.addEventListener("change", updateConditionalGroups);
   form.addEventListener("change", updateConditionalGroups);
   queueMicrotask(updateConditionalGroups);
 
@@ -525,7 +667,7 @@ function editor(kind, schema, record, existing, configuration, title = "") {
       if (!confirm("Delete " + kind + "? This will fail if dependencies still exist.")) return;
       try {
         await request("/api/admin/" + kind + "/delete", {
-          account_id: record.account_id, creator_id: record.creator_id,
+          account_id: record.account_id, creator_id: record.creator_id, flow_name: record.flow_name,
         });
         await render();
       } catch (caught) {
@@ -550,6 +692,7 @@ function editor(kind, schema, record, existing, configuration, title = "") {
         if (kind === "flow") {
           payload.account_id = record.account_id;
           payload.creator_id = record.creator_id;
+          payload.flow_name = record.flow_name;
         }
       }
       await request("/api/admin/" + kind, payload);
@@ -559,11 +702,11 @@ function editor(kind, schema, record, existing, configuration, title = "") {
       error.textContent = caught.message;
     }
   });
-  return el("section", { class: "editor-section" }, title ? el("h2", {}, title) : null, form);
+  return form;
 }
 
 function selectedRecord(kind, records) {
-  const key = kind === "flow" ? (item) => item.account_id + "/" + item.creator_id
+  const key = kind === "flow" ? (item) => item.account_id + "/" + item.flow_name
     : kind === "creator" ? (item) => item.creator_id : (item) => item.account_id;
   const stateKey = "admin-" + kind;
   const current = state[stateKey] || key(records[0] || {});
@@ -582,7 +725,8 @@ function bulkCreator(configuration) {
   const error = el("p", { class: "error" }, "");
   return el("details", { class: "bulk-creator" }, el("summary", {}, "Bulk Create Creators"),
     el("p", { class: "muted" },
-      "Select branding images already named for each streamer. Creator IDs, names, hashtags, and source keywords are generated from each filename."),
+      "Select PNG or JPEG branding images up to 8 MiB. The filename stem becomes the internal creator ID and is normalized to lowercase letters, digits, hyphens, or underscores. "
+      + "For consistent names use files like blueface.png or nevaeh_akira.jpg. The filename supplies creator name, streamer hashtag, and source hashtag."),
     files,
     error,
     el("button", { type: "button", onclick: async () => {
@@ -616,21 +760,25 @@ function bulkCreator(configuration) {
 }
 
 const ACCOUNT_DEFAULT = {
-  account_id: "", owner_name: "", instagram_account_name: "", youtube_account_name: "",
+  account_id: "", owner_name: "", enabled: false, instagram_enabled: false, youtube_enabled: false,
+  instagram_account_name: "", youtube_account_name: "", facebook_app_id: "", youtube_client_id: "",
+  facebook_app_secret: "", youtube_client_secret: "",
   instagram_user_id: "", instagram_page_id: "", instagram_access_token: "",
-  youtube_refresh_token: "", caption_prefix: "", alert_email_to: "",
+  youtube_refresh_token: "", alert_email_to: "",
 };
 const CREATOR_DEFAULT = {
   creator_id: "", streamer_name: "", streamer_hashtag: "", source_hashtags: [],
   keyword_filter: "", require_source_kick_branding: true, kick_branding_path: null,
 };
 const FLOW_DEFAULT = {
-  account_id: "", creator_id: "", instagram_enabled: true, instagram_min_posts_per_day: 0,
+  flow_name: "", account_id: "", creator_id: "", enabled: false, caption_prefix: null,
+  instagram_enabled: false, instagram_min_posts_per_day: 0,
   instagram_posts_per_day: 0, instagram_start_hour: 10, instagram_end_hour: 22,
   youtube_enabled: false, youtube_min_posts_per_day: 0, youtube_posts_per_day: 0,
   youtube_start_hour: 8, youtube_end_hour: 20, min_gap_minutes: 60,
   lookback_hours: 48, minimum_view_count: 1000, youtube_source_mode: "shared",
   youtube_source_days: 7, youtube_category_id: "24", instagram_caption_text: "",
+  generate_caption_ai: true,
   instagram_caption_file: null, instagram_cover_image: null, alert_cc_emails: [],
 };
 
@@ -660,20 +808,25 @@ async function adminView(section = "accounts") {
     const selected = selectedRecord(kind, records);
     const defaults = kind === "account" ? ACCOUNT_DEFAULT : kind === "creator" ? CREATOR_DEFAULT : FLOW_DEFAULT;
     content = [
+      adminSummary(section, records),
+      adminList(kind, records),
       el("details", { class: "add-panel" }, el("summary", {}, "Add " + kind[0].toUpperCase() + kind.slice(1)),
         editor(kind, configuration.schema[kind], defaults, false, configuration)),
       kind === "creator" ? bulkCreator(configuration) : null,
-      selected.picker,
-      selected.chosen ? editor(
-        kind, configuration.schema[kind], selected.chosen, true, configuration,
-        "Edit " + (kind === "flow"
-          ? selected.chosen.account_id + " / " + selected.chosen.creator_id
-          : selected.chosen.account_id || selected.chosen.creator_id),
-      ) : el("p", { class: "muted" }, "No " + kind + " records exist yet."),
+      el("details", { class: "edit-panel" }, el("summary", {}, "Edit " + kind[0].toUpperCase() + kind.slice(1)),
+        selected.picker,
+        selected.chosen ? editor(
+          kind, configuration.schema[kind], selected.chosen, true, configuration,
+          "Edit " + (kind === "flow" ? selected.chosen.flow_name
+            : selected.chosen.account_id || selected.chosen.creator_id),
+        ) : el("p", { class: "muted" }, "No " + kind + " records exist yet.")),
     ];
   } else if (section === "settings") {
-    content = [editor("settings", configuration.schema.settings, configuration.settings, true, configuration,
-      "Edit App Settings")];
+    content = [
+      adminSummary("settings", configuration.schema.settings),
+      el("details", { class: "edit-panel" }, el("summary", {}, "Edit App Settings"),
+        editor("settings", configuration.schema.settings, configuration.settings, true, configuration)),
+    ];
   } else if (section === "state") {
     content = await tables();
   } else if (section === "audit") {
@@ -685,16 +838,13 @@ async function adminView(section = "accounts") {
   }
   return [
     el("div", { class: "admin-head" },
-      el("div", {}, el("h2", {}, "Administration · " +
-        (section === "settings" ? "App Settings" : section[0].toUpperCase() + section.slice(1))),
-      el("p", { class: "muted" }, "Signed in as " + state.admin.username + ". Active work is protected.")),
+      el("h2", {}, section === "settings" ? "App Settings" : section[0].toUpperCase() + section.slice(1)),
       el("button", { type: "button", onclick: async () => {
         await request("/api/admin/logout", {});
         state.admin = { authenticated: false, csrf: "", username: "" };
         render();
       } }, "Sign Out")),
     ...content,
-    el("p", { class: "muted" }, "Every successful change is written to clipper.admin_audit."),
   ];
 }
 
@@ -729,6 +879,35 @@ async function render() {
   } catch (error) {
     if (mine === generation) view.replaceChildren(el("p", { class: "error" }, error.message));
   }
+}
+
+function adminSummary(section, records) {
+  const items = Array.isArray(records) ? records : Object.values(records || {});
+  const enabled = items.filter((item) => item.enabled !== false && item.status !== "disabled").length;
+  const cards = [
+    card(section === "settings" ? "Config Sections" : section[0].toUpperCase() + section.slice(1), integer(items.length),
+      "Current records"),
+  ];
+  if (Array.isArray(records)) cards.push(card("Enabled", integer(enabled), "Available for use"));
+  return el("div", { class: "cards admin-summary" }, cards);
+}
+
+function adminList(kind, records) {
+  const columns = kind === "account"
+    ? [["account_id", "Account"], ["owner_name", "Owner"], ["enabled", "Enabled",
+      { render: (value) => value ? "Yes" : "No" }], ["instagram_account_name", "Instagram"],
+      ["youtube_account_name", "YouTube"], ["alert_email_to", "Alert Email"]]
+    : kind === "creator"
+      ? [["creator_id", "Creator"], ["streamer_name", "Name"], ["streamer_hashtag", "Post Hashtag"],
+        ["source_hashtags", "Search Hashtags", { render: (value) => (value || []).join(", ") }],
+        ["require_source_kick_branding", "Branding Required", { render: (value) => value ? "Yes" : "No" }]]
+      : [["flow_name", "Flow"], ["account_id", "Account"], ["creator_id", "Creator"],
+        ["enabled", "Enabled", { render: (value) => value ? "Yes" : "No" }],
+        ["instagram_posts_per_day", "Instagram Target", { num: true }],
+        ["youtube_posts_per_day", "YouTube Target", { num: true }]];
+  return el("div", { class: "admin-record-list" }, el("h2", {}, "Current " +
+    (kind === "flow" ? "Flows" : kind === "account" ? "Accounts" : "Creators")),
+  grid("admin-" + kind + "-list", columns, records, "No records."));
 }
 
 window.addEventListener("hashchange", () => { window.scrollTo(0, 0); render(); });

@@ -133,6 +133,7 @@ class Handler(BaseHTTPRequestHandler):
                         elif url.path == "/api/admin/table":
                             query = parse_qs(url.query)
                             page = self._first(query, "page", "0")
+                            size = self._first(query, "page_size", "10")
                             value = data.table(
                                 cursor,
                                 self._first(query, "name"),
@@ -141,6 +142,7 @@ class Handler(BaseHTTPRequestHandler):
                                 min(int(page), 10_000) if page.isdigit() else 0,
                                 self._first(query, "q").replace("\x00", ""),
                                 admin=True,
+                                page_size=int(size) if size in {"10", "20", "50", "100"} else 10,
                             )
                         else:
                             self.reply(HTTPStatus.NOT_FOUND, b'{"error":"Not found."}')

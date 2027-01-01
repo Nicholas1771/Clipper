@@ -141,8 +141,7 @@ class PlatformPostgresIntegrationTests(unittest.TestCase):
         self.register_account()
         run_id = self.queued_run()
         config = SimpleNamespace(
-            media_base_url="", s3_bucket_name="", s3_region="", r2_account_id="",
-            r2_access_key_id="", r2_secret_access_key="", r2_bucket_name="", r2_public_base_url="",
+            media_base_url="", s3_bucket_name="", s3_region="",
         )
         with patch("clippublisher.config.AppConfig.from_runtime", return_value=config), \
              self.assertLogs(staged.logger, level="ERROR"):

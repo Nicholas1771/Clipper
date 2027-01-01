@@ -176,10 +176,10 @@ class ClipSourcerService:
         self._deadline: float | None = None
 
     def _candidate_identity(self) -> tuple[str, str]:
-        creator = self._creator.get("name")
-        if not isinstance(creator, str) or not creator:
-            raise RuntimeError("Candidate state requires an explicitly selected creator.")
-        return current_account(), creator
+        flow = self._creator.get("flow_name") or self._creator.get("name")
+        if not isinstance(flow, str) or not flow:
+            raise RuntimeError("Candidate state requires an explicitly selected flow.")
+        return current_account(), flow
 
     def _claim_candidate(self, candidate: ClipCandidate, score: float, used_ids: set[str]) -> bool:
         claimed = run_store.claim_clip(current_job().run_id, _source_fields(candidate, score))

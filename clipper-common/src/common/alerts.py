@@ -31,7 +31,7 @@ def _configured_recipients(default_to: str) -> tuple[str, list[str]]:
                     "FROM clipper.account a "
                     "LEFT JOIN clipper.clip c ON c.account_id=a.account_id AND c.run_id=%s "
                     "LEFT JOIN clipper.account_creator_flow f "
-                    "ON f.account_id=c.account_id AND f.creator_id=c.creator_id "
+                    "ON f.account_id=c.account_id AND f.flow_name=c.flow_name "
                     "WHERE a.account_id=%s",
                     (job.run_id or None, job.account_id),
                 )

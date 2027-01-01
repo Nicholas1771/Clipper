@@ -30,9 +30,7 @@ class InstagramStyleTests(unittest.TestCase):
         self.config = AppConfig(
             queue_dir=self.root, ready_stability_seconds=0,
             instagram_user_id="ig", facebook_app_id="", facebook_app_secret="",
-            media_base_url="https://media.example/", r2_account_id="",
-            r2_access_key_id="", r2_secret_access_key="", r2_bucket_name="",
-            r2_public_base_url="", r2_key_prefix="processing", caption_prefix="Prefix",
+            media_base_url="https://media.example/", caption_prefix="Prefix",
             streamer_hashtag="creator", timezone_name="UTC",
         )
         self.caption = self.root / "caption.txt"
@@ -95,34 +93,6 @@ class InstagramStyleTests(unittest.TestCase):
             self.assertEqual((90, 160), image.size)
         self.assertTrue(self.cover.is_file())
         self.assertEqual(self.cover.read_bytes(), (self.run / "publisher" / "instagram_cover.jpg").read_bytes())
-
-    def test_cover_uses_r2_with_jpeg_content_type(self):
-        config = replace(
-            self.config, instagram_cover_image=self.cover, r2_account_id="account",
-            r2_access_key_id="key", r2_secret_access_key="secret",
-            r2_bucket_name="bucket", r2_public_base_url="https://r2.example/",
-        )
-        with mock.patch.object(media_storage.boto3, "client") as client:
-            url = instagram_client.build_public_cover_url(config, self.item)
-        self.assertEqual("https://r2.example/processing/clip/publisher/instagram_cover.jpg", url)
-        args = client.return_value.upload_fileobj.call_args
-        self.assertEqual("image/jpeg", args.kwargs["ExtraArgs"]["ContentType"])
-        self.assertEqual("processing/clip/publisher/instagram_cover.jpg", args.args[2])
-
-    def test_video_r2_upload_is_unchanged(self):
-        self.item.video_path.write_bytes(b"video")
-        config = replace(
-            self.config, r2_account_id="account", r2_access_key_id="key",
-            r2_secret_access_key="secret", r2_bucket_name="bucket",
-            r2_public_base_url="https://r2.example/",
-        )
-        with mock.patch.object(media_storage.boto3, "client") as client:
-            url = media_storage.upload_video_and_get_url(config, self.item)
-        self.assertEqual("https://r2.example/processing/clip/video.mp4", url)
-        self.assertEqual(
-            {"ContentType": "video/mp4"},
-            client.return_value.upload_fileobj.call_args.kwargs["ExtraArgs"],
-        )
 
     def test_video_s3_upload_uses_default_credentials_and_public_https_url(self):
         self.item.video_path.write_bytes(b"video")

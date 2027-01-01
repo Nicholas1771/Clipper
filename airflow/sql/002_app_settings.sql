@@ -28,20 +28,12 @@ CREATE TABLE IF NOT EXISTS clipper.app_settings (
     audio_pitch_scale double precision NOT NULL DEFAULT 1.0 CHECK (audio_pitch_scale BETWEEN 0.5 AND 2),
     ready_stability_seconds integer NOT NULL DEFAULT 5 CHECK (ready_stability_seconds >= 0),
     -- Publishing and media storage
-    facebook_app_id text NOT NULL DEFAULT '',
-    youtube_client_id text NOT NULL DEFAULT '',
     instagram_insights_api_version text NOT NULL DEFAULT 'v24.0',
     -- Posts with more views than this are tracked in clip.post_view_count.
     post_view_threshold integer NOT NULL DEFAULT 1000 CHECK (post_view_threshold >= 0),
-    media_base_url text NOT NULL DEFAULT '',
-    r2_account_id text NOT NULL DEFAULT '',
-    r2_bucket_name text NOT NULL DEFAULT '',
-    r2_public_base_url text NOT NULL DEFAULT '',
-    r2_key_prefix text NOT NULL DEFAULT 'processing',
     s3_bucket_name text NOT NULL DEFAULT '',
     s3_region text NOT NULL DEFAULT '',
     s3_public_base_url text NOT NULL DEFAULT '',
-    s3_key_prefix text NOT NULL DEFAULT 'processing',
     -- Email alerts
     alert_email_enabled boolean NOT NULL DEFAULT true,
     alert_email_smtp_host text NOT NULL DEFAULT '',

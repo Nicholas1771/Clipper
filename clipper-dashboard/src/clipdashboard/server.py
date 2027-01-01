@@ -76,7 +76,11 @@ def api(path: str, query: dict[str, list[str]]) -> tuple[tuple, Any]:
             first("name"), first("sort"), first("direction"),
             min(int(page), 10_000) if page.isdigit() else 0, first("q").replace("\x00", ""),
         )
-        return (path, *arguments), lambda cursor: data.table(cursor, *arguments)
+        size = first("page_size", "10")
+        page_size = int(size) if size in {"10", "20", "50", "100"} else 10
+        return (path, *arguments, page_size), lambda cursor: data.table(
+            cursor, *arguments, page_size=page_size,
+        )
     raise LookupError("Not found.")
 
 

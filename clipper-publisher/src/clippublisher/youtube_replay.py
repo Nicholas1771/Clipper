@@ -56,6 +56,7 @@ class Candidate:
     published_at: datetime
     creator_id: str
     creator_name: str
+    flow_name: str
 
 
 def _require_aware(value: datetime, name: str) -> None:
@@ -185,7 +186,10 @@ class YouTubeReplay:
                 if not item.youtube_description:
                     logger.warning("YouTube replay: %s has no stored YouTube metadata; its title would fall back to the Instagram text.", clip_id)
                 ready.append((
-                    Candidate(clip_id, media_id, run_dir, published_at, run["creator_id"], run["creator_name"]), item,
+                    Candidate(
+                        clip_id, media_id, run_dir, published_at, run["creator_id"], run["creator_name"],
+                        run.get("flow_name") or "",
+                    ), item,
                 ))
         logger.info(
             "YouTube replay: found %s successful Instagram post(s) from %s through %s in %s; %s eligible for an Insights views request.",
@@ -201,6 +205,7 @@ class YouTubeReplay:
 
     def _rank(
         self, local_now: datetime, count: int, *, skip_ids: set[str], creator_id: str = "",
+        flow_name: str = "",
         notify_rejections: bool = False,
     ) -> list[dict[str, Any]] | None:
         """Up to `count` clips to repost, approved by the policy screen. None = cannot rank yet; retry later."""
@@ -209,7 +214,10 @@ class YouTubeReplay:
         raw_source_days = getattr(self.config, "youtube_source_days", 7)
         source_days = raw_source_days if isinstance(raw_source_days, int) and not isinstance(raw_source_days, bool) else 7
         if creator_id:
-            creator = next((item for item in self.config.creators if item.name == creator_id), None)
+            creator = next((
+                item for item in self.config.creators
+                if item.name == creator_id and (not flow_name or item.flow_name == flow_name)
+            ), None)
             if creator is not None and isinstance(
                 getattr(creator, "youtube_source_days", None), int,
             ):
@@ -221,6 +229,9 @@ class YouTubeReplay:
         candidates = self._collect(source_dates, skip_ids | {run["source_clip_id"] for run in used})
         if creator_id:
             candidates = [(candidate, item) for candidate, item in candidates if candidate.creator_id == creator_id]
+        if flow_name:
+            candidates = [(candidate, item) for candidate, item in candidates
+                          if not candidate.flow_name or candidate.flow_name == flow_name]
         ranked: list[dict[str, Any]] = []
         if candidates:
             try:
@@ -376,7 +387,8 @@ class YouTubeReplay:
         assignments: dict[str, dict[str, Any] | None] = {}
         for run in open_runs:
             picks = self._rank(
-                local_now, 1, skip_ids=used, creator_id=run["creator_id"], notify_rejections=True,
+                local_now, 1, skip_ids=used, creator_id=run["creator_id"],
+                flow_name=run.get("flow_name") or "", notify_rejections=True,
             )
             if picks is None:
                 return False
