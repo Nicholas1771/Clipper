@@ -33,7 +33,7 @@ BEGIN
     IF current_pk IS NOT NULL AND current_definition <> 'PRIMARY KEY (account_id, flow_name)' THEN
         EXECUTE format(
             'ALTER TABLE clipper.account_creator_flow DROP CONSTRAINT %I',
-            current_pk,
+            current_pk
         );
     END IF;
 END
