@@ -15,6 +15,15 @@ class Creator:
     instagram_posts_per_day: int
     youtube_posts_per_day: float
     settings: dict[str, str]
+    instagram_min_posts_per_day: int = 0
+    youtube_min_posts_per_day: float = 0
+    instagram_start_hour: int = 10
+    instagram_end_hour: int = 22
+    youtube_start_hour: int = 8
+    youtube_end_hour: int = 20
+    min_gap_minutes: int = 60
+    youtube_source_mode: str = "shared"
+    youtube_source_days: int = 7
 
     @property
     def display_name(self) -> str:
@@ -23,7 +32,21 @@ class Creator:
 
 def creators_from_config(items: list[dict[str, Any]]) -> tuple[Creator, ...]:
     return tuple(
-        Creator(item["id"], item["instagram_posts_per_day"], float(item["youtube_posts_per_day"]), item["settings"])
+        Creator(
+            item["id"],
+            item["instagram_posts_per_day"],
+            float(item["youtube_posts_per_day"]),
+            item["settings"],
+            item.get("instagram_min_posts_per_day", 0),
+            float(item.get("youtube_min_posts_per_day", 0)),
+            item.get("instagram_start_hour", 10),
+            item.get("instagram_end_hour", 22),
+            item.get("youtube_start_hour", 8),
+            item.get("youtube_end_hour", 20),
+            item.get("min_gap_minutes", 60),
+            item.get("youtube_source_mode", "shared"),
+            item.get("youtube_source_days", 7),
+        )
         for item in items
     )
 
@@ -80,12 +103,24 @@ def config_for_creator(config: Any, payload: dict[str, Any]) -> Any:
                 updates[field] = parse_csv(value)
             elif isinstance(current, str):
                 updates[field] = value.lstrip("#") if field in {"source_hashtag", "streamer_hashtag"} else value
+            elif isinstance(current, Path) and value:
+                updates[field] = Path(value)
     overlay = settings.get("OVERLAY_IMAGE_PATH")
     path = (_REPO_ROOT / overlay) if overlay else None
     for field in ("overlay_image_path", "overlay_reference_image_path"):
         # A creator without branding must not inherit an overlay from the process configuration.
         if field in names:
             updates[field] = path
+    for key in ("instagram_caption_file", "instagram_cover_image"):
+        if key in names:
+            raw = settings.get(key.upper(), "")
+            updates[key] = Path(raw) if raw else None
+    queue_dir = settings.get("QUEUE_DIR")
+    if queue_dir:
+        path = _REPO_ROOT / queue_dir
+        for field in ("queue_dir", "output_dir"):
+            if field in names:
+                updates[field] = path
     return replace(config, **updates)
 
 

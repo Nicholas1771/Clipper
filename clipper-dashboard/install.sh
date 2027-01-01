@@ -10,9 +10,10 @@ host="$1"
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 target_dir=/opt/clipper-dashboard
 
-if ! dpkg -s python3-psycopg2 python3-boto3 caddy >/dev/null 2>&1; then
+if ! dpkg -s python3-psycopg2 python3-boto3 python3-cryptography caddy >/dev/null 2>&1; then
   apt-get update -q
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-psycopg2 python3-boto3 caddy
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
+    python3-psycopg2 python3-boto3 python3-cryptography caddy
 fi
 id clipperweb >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin clipperweb
 id clipperadmin >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin clipperadmin
@@ -42,8 +43,13 @@ PY
 
 rm -rf "$target_dir/clipdashboard"
 install -d -m 0755 "$target_dir/clipdashboard/static"
+install -d -m 0755 "$target_dir/common"
+install -d -o clipperadmin -g clipperadmin -m 0755 /var/lib/clipper-dashboard/assets
 install -m 0644 "$source_dir"/src/clipdashboard/*.py "$target_dir/clipdashboard/"
 install -m 0644 "$source_dir"/src/clipdashboard/static/* "$target_dir/clipdashboard/static/"
+install -m 0644 "$source_dir/../clipper-common/src/common/__init__.py" "$target_dir/common/__init__.py"
+install -m 0644 "$source_dir/../clipper-common/src/common/credential_crypto.py" \
+  "$target_dir/common/credential_crypto.py"
 
 install -m 0644 "$source_dir/clipper-dashboard.service" /etc/systemd/system/clipper-dashboard.service
 install -m 0644 "$source_dir/clipper-dashboard-admin.service" /etc/systemd/system/clipper-dashboard-admin.service

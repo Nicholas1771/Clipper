@@ -27,17 +27,17 @@ class AppConfig:
 
     @classmethod
     def from_runtime(cls, runtime: Runtime) -> "AppConfig":
-        account = runtime.account
+        creators = runtime.creators
         return cls(
             queue_dir=runtime.queue_dir,
-            schedule_start_hour=account["instagram_start_hour"],
-            schedule_end_hour=account["instagram_end_hour"],
+            schedule_start_hour=min((creator.instagram_start_hour for creator in creators), default=10),
+            schedule_end_hour=max((creator.instagram_end_hour for creator in creators), default=22),
             instagram_posts_per_day=runtime.instagram_posts_per_day,
-            min_gap_minutes=account["min_gap_minutes"],
-            timezone_name=account["timezone"],
+            min_gap_minutes=min((creator.min_gap_minutes for creator in creators), default=60),
+            timezone_name="America/New_York",
             youtube_posts_per_day=float(runtime.youtube_posts_per_day),
             youtube_selection_mode=runtime.youtube_selection_mode,
-            youtube_start_hour=account["youtube_start_hour"],
-            youtube_end_hour=account["youtube_end_hour"],
-            creators=runtime.creators,
+            youtube_start_hour=min((creator.youtube_start_hour for creator in creators), default=8),
+            youtube_end_hour=max((creator.youtube_end_hour for creator in creators), default=20),
+            creators=creators,
         )

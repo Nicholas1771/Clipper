@@ -4,11 +4,11 @@ A public, read-only dashboard is served at `https://<host>/`. The Admin tab has 
 
 | Page | Shows |
 |---|---|
-| Overview | Posts and cost for today, week, month and year; upcoming posts, recent failures, accounts and flow caches |
-| Runs | Every run (`clip` without rejected rows) except slots still ahead, by account, creator, platform and outcome |
-| Costs | Cost by account, creator, AI model and task |
-| Top clips | This month's posts above the view threshold, with links, as recorded by the 11 p.m. end-of-day report |
-| Admin dropdown | Sign in to manage Accounts, Creators, Flows and App settings, or open full State and Costs |
+| Overview | Posts, source and AI request totals and costs; supports Last Hour, Today, 7/30/90 Days and All Time, plus Account/Creator/Flow filters |
+| Runs | Filtered run history, request counts, cache origin and an upcoming-runs view |
+| Top clips | Filtered published posts with recorded view counts and links |
+| Errors | Runs, Airflow, Schedule, AI and Search errors with the same period and flow filters |
+| Admin dropdown | Grouped Account, Creator, Flow and App Settings editors; analytics-rich Costs, mobile State selector, and Audit Log |
 
 ## Figures
 
@@ -20,10 +20,10 @@ A public, read-only dashboard is served at `https://<host>/`. The Admin tab has 
 ## Security
 
 - The public app connects as PostgreSQL role `clipperweb`, which can only `SELECT` the tables listed in [022_dashboard.sql](../airflow/sql/022_dashboard.sql). A new table stays hidden until it is added there.
-- Token and secret tables are not granted, and neither is `app_settings`, which holds the alert email addresses.
+- Secret token columns and `app_settings` are not granted to the public role. The admin role may read them; the Account form returns token-set booleans rather than token values.
 - Values that look like tokens, keys or email addresses are replaced with `[hidden]`.
 - The service runs as its own user, cannot read `/home`, and has no network access beyond localhost. Caddy serves HTTPS on ports 80 and 443; both are CPU and memory limited so traffic cannot starve publishing.
-- The admin API is a different process and database role, bound only to `127.0.0.1:8051`. It can edit typed `account`, `creator`, `account_creator_flow`, and `app_settings`; it can read all state tables. Account token columns are ciphertext, and the public role can read only the account's display/status columns.
+- The admin API is a different process and database role, bound only to `127.0.0.1:8051`. It writes typed Account, Creator and Flow records, uploads validated images/caption files under `/var/lib/clipper-dashboard/assets`, and can read all state tables. Deletes are rejected while flows, runs, or other dependencies exist.
 - Admin credentials are `dashboard-admin-username` and `dashboard-admin-password` SSM parameters. Sessions are random, HTTP-only, secure and expire after 8 hours. Every mutation requires a per-session CSRF token and is written to `admin_audit`.
 - Login attempts are limited in-process. Terminating/restarting the admin service clears sessions and the attempt counter.
 
@@ -39,7 +39,7 @@ A public, read-only dashboard is served at `https://<host>/`. The Admin tab has 
 | `clipper-dashboard/src/clipdashboard/redact.py` | Hides secret-looking values |
 | `clipper-dashboard/src/clipdashboard/static/` | Page, script and styles |
 
-Public API: `/api/overview`, `/api/runs`, `/api/clips`, `/api/tables`, and `/api/table?name=&sort=&direction=&page=&q=` (100 rows a page). At most 3 queries run at once. Authenticated `/api/admin/*` routes are separate and are not served by the public process.
+Public API: `/api/overview`, `/api/runs`, `/api/clips`, `/api/errors`, `/api/costs`, `/api/tables`, and `/api/table?name=&sort=&direction=&page=&q=` (100 rows a page). Analytics endpoints accept `period`, `account`, `creator`, and `flow`. At most 3 queries run at once. Authenticated `/api/admin/*` routes are separate and are not served by the public process.
 
 ## Install or update
 

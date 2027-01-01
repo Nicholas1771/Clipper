@@ -119,11 +119,21 @@ class YouTubeReplay:
     def _published_runs(self) -> list[tuple[Path, dict[str, Any]]]:
         records: list[tuple[Path, dict[str, Any]]] = []
         runs = run_store.folder_runs(self.account)
-        for folder in SCAN_DIRS:
-            base = self.config.queue_dir / folder
+        bases = [
+            self.config.queue_dir / folder
+            for folder in SCAN_DIRS
+        ] + [
+            path
+            for folder in SCAN_DIRS
+            for path in self.config.queue_dir.glob(f"*/{folder}")
+        ]
+        for base in bases:
             if not base.is_dir():
                 continue
-            for run_dir in sorted((path for path in base.iterdir() if path.is_dir()), key=lambda path: path.name):
+            for run_dir in sorted(
+                (path for path in base.rglob("*") if path.is_dir() and path.name in runs),
+                key=lambda path: str(path),
+            ):
                 run = runs.get(run_dir.name)
                 if run and run["stage"] == "published":
                     records.append((run_dir, run))
@@ -196,7 +206,18 @@ class YouTubeReplay:
         """Up to `count` clips to repost, approved by the policy screen. None = cannot rank yet; retry later."""
         yesterday = local_now.date() - timedelta(days=1)
         used = run_store.used_youtube_runs(self.account)
-        source_dates = self._source_dates(used, yesterday)
+        raw_source_days = getattr(self.config, "youtube_source_days", 7)
+        source_days = raw_source_days if isinstance(raw_source_days, int) and not isinstance(raw_source_days, bool) else 7
+        if creator_id:
+            creator = next((item for item in self.config.creators if item.name == creator_id), None)
+            if creator is not None and isinstance(
+                getattr(creator, "youtube_source_days", None), int,
+            ):
+                source_days = creator.youtube_source_days
+        source_dates = {
+            yesterday - timedelta(days=offset)
+            for offset in range(max(1, source_days))
+        }
         candidates = self._collect(source_dates, skip_ids | {run["source_clip_id"] for run in used})
         if creator_id:
             candidates = [(candidate, item) for candidate, item in candidates if candidate.creator_id == creator_id]

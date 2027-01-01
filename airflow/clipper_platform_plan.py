@@ -136,41 +136,45 @@ def build_platform_plan(
 
     local_now = now.astimezone(ZoneInfo(config.timezone_name))
     generator = rng or random.Random()
-    replay = platform == "youtube" and config.youtube_selection_mode == "instagram_top"
-    if replay:
-        slots = ClipSchedulerRunner(config, rng=generator)._generate_youtube_slots(local_now)
-        assignments = _replay_assignments(slots, config, generator)
-    else:
-        creators = tuple(
-            replace(
-                creator,
-                instagram_posts_per_day=creator.instagram_posts_per_day if platform == "instagram" else 0,
-                youtube_posts_per_day=creator.youtube_posts_per_day if platform == "youtube" else 0.0,
-            )
-            for creator in config.creators
-        )
-        platform_config = replace(
+    assignments: list[tuple[datetime, str, str, bool]] = []
+    for creator in config.creators:
+        replay = platform == "youtube" and creator.youtube_source_mode == "instagram_top"
+        start_hour = creator.instagram_start_hour if platform == "instagram" else creator.youtube_start_hour
+        end_hour = creator.instagram_end_hour if platform == "instagram" else creator.youtube_end_hour
+        flow_config = replace(
             config,
-            creators=creators,
-            schedule_start_hour=config.schedule_start_hour if platform == "instagram" else config.youtube_start_hour,
-            schedule_end_hour=config.schedule_end_hour if platform == "instagram" else config.youtube_end_hour,
-            instagram_posts_per_day=config.instagram_posts_per_day if platform == "instagram" else 0,
-            youtube_posts_per_day=config.youtube_posts_per_day if platform == "youtube" else 0.0,
-            youtube_selection_mode="shared",
+            creators=(creator,),
+            schedule_start_hour=start_hour,
+            schedule_end_hour=end_hour,
+            min_gap_minutes=creator.min_gap_minutes,
+            instagram_posts_per_day=creator.instagram_posts_per_day if platform == "instagram" else 0,
+            youtube_posts_per_day=creator.youtube_posts_per_day if platform == "youtube" else 0,
+            youtube_start_hour=creator.youtube_start_hour,
+            youtube_end_hour=creator.youtube_end_hour,
+            youtube_selection_mode="instagram_top" if replay else "shared",
         )
-        plan = ClipSchedulerRunner(platform_config, rng=generator).build_day_plan(local_now)
-        assignments = [
-            (
-                slot,
-                plan.creators[index] if plan.creators else "",
-                plan.creator_names[index] if plan.creator_names else "",
-            )
-            for index, slot in enumerate(plan.slots)
-        ]
+        if replay:
+            slots = ClipSchedulerRunner(flow_config, rng=generator)._generate_youtube_slots(local_now)
+            assignments.extend((slot, creator.name, creator.display_name, True) for slot in slots)
+            continue
+        flow_creator = replace(
+            creator,
+            instagram_posts_per_day=creator.instagram_posts_per_day if platform == "instagram" else 0,
+            youtube_posts_per_day=creator.youtube_posts_per_day if platform == "youtube" else 0,
+            instagram_min_posts_per_day=creator.instagram_min_posts_per_day if platform == "instagram" else 0,
+            youtube_min_posts_per_day=creator.youtube_min_posts_per_day if platform == "youtube" else 0,
+        )
+        single = replace(flow_config, creators=(flow_creator,))
+        plan = ClipSchedulerRunner(single, rng=generator).build_day_plan(local_now)
+        assignments.extend(
+            (slot, creator.name, creator.display_name, False)
+            for slot in plan.slots
+        )
+    assignments.sort(key=lambda item: (item[0], item[1]))
 
     day = local_now.date()
     slots = []
-    for index, (slot, creator_id, creator_name) in enumerate(assignments):
+    for index, (slot, creator_id, creator_name, replay) in enumerate(assignments):
         key = f"{platform}-{index:03d}"
         slots.append({
             "run_id": f"{account_id}-{day:%Y%m%d}-{key}",

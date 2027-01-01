@@ -22,6 +22,7 @@ from clipper_state import (
 from clipper_pipeline_setup import OVERLAY_UPLOAD_DIR, install_overlay_upload
 
 REPO_ROOT = Path("/home/ubuntu/Clipper")
+DASHBOARD_ASSET_ROOT = Path("/var/lib/clipper-dashboard/assets")
 STATE_DB = "clipper_state"
 PSQL = "/usr/bin/psql"
 RUNUSER = "/usr/sbin/runuser"
@@ -86,21 +87,34 @@ def _get_pending_configs(account_id: str | None = None) -> list[dict[str, Any]]:
 
 
 def _verify_assets(config: dict[str, Any]) -> None:
+    dashboard_assets = DASHBOARD_ASSET_ROOT.resolve()
     for creator in config["creators"]:
         raw = creator["kick_branding_path"]
-        if not raw:
-            continue
-        path = overlay_asset_path(REPO_ROOT, Path(raw))
-        if REPO_ROOT.resolve() not in path.parents or not path.is_file():
-            raise RuntimeError(
-                f"Creator overlay is missing or outside the application repository: {creator['creator_id']}."
-            )
-    for key in ("instagram_caption_file", "instagram_cover_image"):
-        raw = config[key]
         if raw:
-            path = (REPO_ROOT / raw).resolve()
-            if REPO_ROOT.resolve() not in path.parents or not path.is_file():
-                raise RuntimeError(f"Configured account asset is missing or outside the repository: {key}.")
+            path = Path(raw)
+            if path.is_absolute():
+                allowed = dashboard_assets in path.resolve().parents
+            else:
+                path = overlay_asset_path(REPO_ROOT, path)
+                allowed = REPO_ROOT.resolve() in path.parents
+            if not allowed or not path.is_file():
+                raise RuntimeError(
+                    f"Creator overlay is missing or outside an allowed asset directory: {creator['creator_id']}."
+                )
+        for key in ("instagram_caption_file", "instagram_cover_image"):
+            raw = creator[key]
+            if raw:
+                path = Path(raw)
+                if path.is_absolute():
+                    allowed = dashboard_assets in path.resolve().parents
+                else:
+                    path = (REPO_ROOT / path).resolve()
+                    allowed = REPO_ROOT.resolve() in path.parents
+                if not allowed or not path.is_file():
+                    raise RuntimeError(
+                        f"Configured flow asset is missing or outside the dashboard asset store: "
+                        f"{creator['creator_id']}.{key}."
+                    )
 
 
 def _preflight_account(account_id: str) -> None:

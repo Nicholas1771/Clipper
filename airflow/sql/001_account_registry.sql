@@ -9,23 +9,10 @@ CREATE TABLE IF NOT EXISTS clipper.account (
     youtube_account_name text CHECK (btrim(youtube_account_name) <> ''),
     status text NOT NULL
         CHECK (status IN ('pending', 'deploying', 'active', 'paused', 'disabled', 'failed')),
-    source_youtube_from_instagram_ranked boolean NOT NULL DEFAULT false,
     instagram_user_id text,
-    instagram_caption_file text,
-    instagram_cover_image text,
     caption_prefix text,
-    youtube_privacy_status text NOT NULL DEFAULT 'public'
-        CHECK (youtube_privacy_status IN ('public', 'private', 'unlisted')),
-    youtube_category_id text NOT NULL DEFAULT '24',
-    timezone text NOT NULL,
-    instagram_start_hour smallint NOT NULL,
-    instagram_end_hour smallint NOT NULL,
-    youtube_start_hour smallint NOT NULL,
-    youtube_end_hour smallint NOT NULL,
-    min_gap_minutes integer NOT NULL,
-    queue_dir text,
-    s3_key_prefix text,
-    platform_start_date date,
+    owner_name text NOT NULL DEFAULT '',
+    alert_email_to text NOT NULL DEFAULT '',
     instagram_access_token text,
     instagram_token_type text,
     instagram_page_id text,
@@ -47,10 +34,6 @@ CREATE TABLE IF NOT EXISTS clipper.creator (
     streamer_hashtag text NOT NULL,
     source_hashtags text[] NOT NULL CHECK (cardinality(source_hashtags) > 0),
     keyword_filter text,
-    lookback_hours integer NOT NULL CHECK (lookback_hours > 0),
-    minimum_view_count integer NOT NULL CHECK (minimum_view_count >= 0),
-    download_video_files boolean NOT NULL DEFAULT false,
-    authorized_download_profiles text[] NOT NULL DEFAULT '{}',
     require_source_kick_branding boolean NOT NULL,
     kick_branding_path text,
     create_datetime_utc timestamp NOT NULL DEFAULT (now() AT TIME ZONE 'utc')
@@ -61,12 +44,26 @@ CREATE TABLE IF NOT EXISTS clipper.creator (
 CREATE TABLE IF NOT EXISTS clipper.account_creator_flow (
     account_id text NOT NULL REFERENCES clipper.account (account_id) ON DELETE CASCADE,
     creator_id text NOT NULL REFERENCES clipper.creator (creator_id) ON DELETE CASCADE,
-    instagram_posts_per_day smallint NOT NULL CHECK (instagram_posts_per_day BETWEEN 0 AND 100),
-    youtube_posts_per_day double precision NOT NULL CHECK (youtube_posts_per_day BETWEEN 0 AND 100),
+    instagram_posts_per_day smallint NOT NULL DEFAULT 0 CHECK (instagram_posts_per_day BETWEEN 0 AND 100),
+    instagram_min_posts_per_day smallint NOT NULL DEFAULT 0 CHECK (instagram_min_posts_per_day BETWEEN 0 AND 100),
+    youtube_posts_per_day double precision NOT NULL DEFAULT 0 CHECK (youtube_posts_per_day BETWEEN 0 AND 100),
+    youtube_min_posts_per_day double precision NOT NULL DEFAULT 0 CHECK (youtube_min_posts_per_day BETWEEN 0 AND 100),
     instagram_enabled boolean NOT NULL DEFAULT true,
     youtube_enabled boolean NOT NULL DEFAULT true,
-    instagram_start_date date,
-    youtube_start_date date,
+    instagram_start_hour smallint NOT NULL DEFAULT 10 CHECK (instagram_start_hour BETWEEN 0 AND 23),
+    instagram_end_hour smallint NOT NULL DEFAULT 22 CHECK (instagram_end_hour BETWEEN 1 AND 24),
+    youtube_start_hour smallint NOT NULL DEFAULT 8 CHECK (youtube_start_hour BETWEEN 0 AND 23),
+    youtube_end_hour smallint NOT NULL DEFAULT 20 CHECK (youtube_end_hour BETWEEN 1 AND 24),
+    min_gap_minutes integer NOT NULL DEFAULT 60 CHECK (min_gap_minutes > 0),
+    lookback_hours integer NOT NULL DEFAULT 48 CHECK (lookback_hours > 0),
+    minimum_view_count integer NOT NULL DEFAULT 1000 CHECK (minimum_view_count >= 0),
+    youtube_source_mode text NOT NULL DEFAULT 'shared'
+        CHECK (youtube_source_mode IN ('shared', 'instagram_top')),
+    youtube_source_days integer NOT NULL DEFAULT 1 CHECK (youtube_source_days BETWEEN 1 AND 3650),
+    youtube_category_id text NOT NULL DEFAULT '24',
+    instagram_caption_file text,
+    instagram_cover_image text,
+    alert_cc_emails text[] NOT NULL DEFAULT '{}',
     candidate_cache jsonb,
     candidate_cache_updated_at timestamptz,
     instagram_plan jsonb,
@@ -77,6 +74,8 @@ CREATE TABLE IF NOT EXISTS clipper.account_creator_flow (
 );
 
 ALTER TABLE clipper.account
+    ADD COLUMN IF NOT EXISTS owner_name text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS alert_email_to text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS instagram_access_token text,
     ADD COLUMN IF NOT EXISTS instagram_token_type text,
     ADD COLUMN IF NOT EXISTS instagram_page_id text,
@@ -86,6 +85,21 @@ ALTER TABLE clipper.account
     ADD COLUMN IF NOT EXISTS youtube_refresh_token text,
     ADD COLUMN IF NOT EXISTS youtube_updated_at timestamptz;
 ALTER TABLE clipper.account_creator_flow
+    ADD COLUMN IF NOT EXISTS instagram_min_posts_per_day smallint,
+    ADD COLUMN IF NOT EXISTS youtube_min_posts_per_day double precision,
+    ADD COLUMN IF NOT EXISTS instagram_start_hour smallint,
+    ADD COLUMN IF NOT EXISTS instagram_end_hour smallint,
+    ADD COLUMN IF NOT EXISTS youtube_start_hour smallint,
+    ADD COLUMN IF NOT EXISTS youtube_end_hour smallint,
+    ADD COLUMN IF NOT EXISTS min_gap_minutes integer,
+    ADD COLUMN IF NOT EXISTS lookback_hours integer,
+    ADD COLUMN IF NOT EXISTS minimum_view_count integer,
+    ADD COLUMN IF NOT EXISTS youtube_source_mode text,
+    ADD COLUMN IF NOT EXISTS youtube_source_days integer,
+    ADD COLUMN IF NOT EXISTS youtube_category_id text,
+    ADD COLUMN IF NOT EXISTS instagram_caption_file text,
+    ADD COLUMN IF NOT EXISTS instagram_cover_image text,
+    ADD COLUMN IF NOT EXISTS alert_cc_emails text[],
     ADD COLUMN IF NOT EXISTS instagram_plan jsonb,
     ADD COLUMN IF NOT EXISTS youtube_plan jsonb;
 
@@ -133,7 +147,7 @@ $$;
 GRANT USAGE ON SCHEMA clipper TO airflow, ubuntu;
 GRANT SELECT, INSERT, UPDATE ON
     clipper.account, clipper.creator, clipper.account_creator_flow TO airflow;
-GRANT SELECT, UPDATE (status, platform_start_date) ON clipper.account TO ubuntu;
+GRANT SELECT, UPDATE (status) ON clipper.account TO ubuntu;
 GRANT SELECT, UPDATE (
     instagram_access_token, instagram_token_type, instagram_page_id,
     instagram_token_expires_at, instagram_token_source, instagram_updated_at,

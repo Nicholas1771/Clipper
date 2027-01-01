@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS clipper.admin_audit (
 
 -- Calls recorded without a cost are priced here: refused prompts at zero, the few with no usable
 -- response at the average of similar calls (flagged as estimated).
-CREATE OR REPLACE VIEW clipper.ai_costs AS
+DROP VIEW IF EXISTS clipper.ai_costs;
+CREATE VIEW clipper.ai_costs AS
 WITH priced AS (
     SELECT *, CASE
         WHEN cost_usd IS NOT NULL THEN cost_usd::numeric
@@ -49,7 +50,8 @@ WITH priced AS (
 ), averages AS (
     SELECT actual_model, stage, avg(usd) AS usd FROM priced WHERE usd > 0 GROUP BY 1, 2
 )
-SELECT p.account_id, p.creator, p.occurred_at::timestamptz AS occurred_at, p.actual_model AS model, p.stage,
+SELECT p.account_id, p.id, p.run_id, p.creator, p.occurred_at::timestamptz AS occurred_at,
+       p.actual_model AS model, p.stage,
        COALESCE(p.usd, a.usd) * p.fx_rate::numeric AS cost_cad,
        p.usd IS NULL AS estimated
 FROM priced p LEFT JOIN averages a USING (actual_model, stage);
@@ -59,23 +61,32 @@ REVOKE SELECT ON clipper.account FROM clipperweb;
 -- Listed one by one so that a new table is never published by accident.
 GRANT SELECT ON
     clipper.creator, clipper.clip,
-    clipper.account_creator_flow,
     clipper.reporting_apify, clipper.reporting_gemini,
     clipper.retention_policies,
-    clipper.ai_costs
+    clipper.ai_costs, clipper.error_event
 TO clipperweb;
+REVOKE SELECT ON clipper.account_creator_flow FROM clipperweb;
+GRANT SELECT (
+    account_id, creator_id, instagram_posts_per_day, instagram_min_posts_per_day,
+    youtube_posts_per_day, youtube_min_posts_per_day, instagram_enabled, youtube_enabled,
+    instagram_start_hour, instagram_end_hour, youtube_start_hour, youtube_end_hour,
+    min_gap_minutes, lookback_hours, minimum_view_count, youtube_source_mode,
+    youtube_source_days, youtube_category_id, instagram_caption_file, instagram_cover_image,
+    candidate_cache, candidate_cache_updated_at, instagram_plan, youtube_plan,
+    create_datetime_utc, updated_at
+) ON clipper.account_creator_flow TO clipperweb;
 GRANT SELECT (account_id, status, instagram_account_name, youtube_account_name)
     ON clipper.account TO clipperweb;
 
 GRANT USAGE ON SCHEMA clipper TO clipperadmin;
 GRANT SELECT ON ALL TABLES IN SCHEMA clipper TO clipperadmin;
-GRANT INSERT, UPDATE ON clipper.creator, clipper.account_creator_flow TO clipperadmin;
+GRANT INSERT, UPDATE, DELETE ON clipper.account, clipper.creator, clipper.account_creator_flow TO clipperadmin;
 GRANT INSERT, UPDATE (
     account_id, instagram_account_name, youtube_account_name, status,
-    source_youtube_from_instagram_ranked, instagram_user_id, instagram_caption_file,
-    instagram_cover_image, caption_prefix, youtube_privacy_status, youtube_category_id,
-    timezone, instagram_start_hour, instagram_end_hour, youtube_start_hour, youtube_end_hour,
-    min_gap_minutes, queue_dir, s3_key_prefix, platform_start_date
+    instagram_user_id, caption_prefix, owner_name, alert_email_to,
+    instagram_access_token, instagram_token_type, instagram_page_id,
+    instagram_token_expires_at, instagram_token_source, instagram_updated_at,
+    youtube_refresh_token, youtube_updated_at
 ) ON clipper.account TO clipperadmin;
 GRANT UPDATE (stage, error, updated_at) ON clipper.clip TO clipperadmin;
 GRANT UPDATE ON clipper.app_settings TO clipperadmin;

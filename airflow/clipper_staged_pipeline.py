@@ -64,11 +64,8 @@ def claim_stage_run(run_id: str, account_id: str, platform: str, owner: str) -> 
                 if creator_id:
                     cursor.execute(
                         "SELECT CASE WHEN %s = 'instagram' THEN "
-                        "f.instagram_enabled AND (f.instagram_start_date IS NULL OR "
-                        "f.instagram_start_date <= (now() AT TIME ZONE a.timezone)::date) "
-                        "ELSE f.youtube_enabled AND (f.youtube_start_date IS NULL OR "
-                        "f.youtube_start_date <= (now() AT TIME ZONE a.timezone)::date) END "
-                        "FROM clipper.account_creator_flow f JOIN clipper.account a USING (account_id) "
+                        "f.instagram_enabled ELSE f.youtube_enabled END "
+                        "FROM clipper.account_creator_flow f "
                         "WHERE f.account_id = %s AND f.creator_id = %s",
                         (platform, account_id, creator_id),
                     )
@@ -162,7 +159,7 @@ def execute_stage(run_id: str, account_id: str, platform: str, stage: str, owner
             if not raw_path:
                 raise RuntimeError("The pipeline has no persisted source directory.")
             run_dir = Path(raw_path).resolve()
-            if run_dir.parent != runtime.queue_dir.resolve():
+            if runtime.queue_dir.resolve() not in run_dir.parents:
                 raise RuntimeError("Persisted queue item is outside the account queue.")
             if stage == "ai":
                 _ai_clip(run, runtime, run_dir)

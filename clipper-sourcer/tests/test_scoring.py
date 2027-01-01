@@ -517,7 +517,7 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(("one,two", 48, 1000), (
             effective.source_hashtag, effective.lookback_hours, effective.minimum_view_count,
         ))
-        self.assertEqual((True, ["winner"], True), (
+        self.assertEqual((False, [], True), (
             effective.download_video_files, effective.authorized_download_profiles,
             effective.require_source_kick_branding,
         ))

@@ -17,6 +17,7 @@ PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
+ReadWritePaths=/var/lib/clipper-dashboard/assets
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX AF_INET
 # Binds only to localhost, but may reach EC2 metadata and SSM to read credentials.

@@ -55,12 +55,21 @@ def api(path: str, query: dict[str, list[str]]) -> tuple[tuple, Any]:
     def first(name: str, default: str = "") -> str:
         return query.get(name, [default])[0][:100]
 
+    now = datetime.now(timezone.utc)
+    selection = data.filters(
+        now, first("period", "today"), first("account"), first("creator"), first("flow"),
+    )
+    selected = (selection["period"], selection["account"], selection["creator"], selection["flow"])
     if path == "/api/overview":
-        return (path,), lambda cursor: data.overview(cursor, datetime.now(timezone.utc))
+        return (path, *selected), lambda cursor: data.overview(cursor, now, selection)
     if path == "/api/runs":
-        return (path,), data.runs
+        return (path, *selected), lambda cursor: data.runs(cursor, selection)
     if path == "/api/clips":
-        return (path,), data.clips
+        return (path, *selected), lambda cursor: data.clips(cursor, selection)
+    if path == "/api/errors":
+        return (path, *selected), lambda cursor: data.errors(cursor, selection)
+    if path == "/api/costs":
+        return (path, *selected), lambda cursor: data.costs(cursor, now, selection)
     if path == "/api/tables":
         return (path,), data.tables
     if path == "/api/table":

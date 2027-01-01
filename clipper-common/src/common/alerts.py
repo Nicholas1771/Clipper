@@ -16,6 +16,36 @@ from common.settings import load_secrets, load_settings
 logger = logging.getLogger(__name__)
 
 
+def _configured_recipients(default_to: str) -> tuple[str, list[str]]:
+    job = current_job()
+    if not job.account_id:
+        return default_to.strip(), []
+    try:
+        from common import db
+
+        connection = db.connect()
+        try:
+            with connection, connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT a.alert_email_to, f.alert_cc_emails "
+                    "FROM clipper.account a "
+                    "LEFT JOIN clipper.clip c ON c.account_id=a.account_id AND c.run_id=%s "
+                    "LEFT JOIN clipper.account_creator_flow f "
+                    "ON f.account_id=c.account_id AND f.creator_id=c.creator_id "
+                    "WHERE a.account_id=%s",
+                    (job.run_id or None, job.account_id),
+                )
+                row = cursor.fetchone()
+        finally:
+            connection.close()
+        if row:
+            account_to = (row[0] or "").strip() or default_to.strip()
+            return account_to, [str(item).strip() for item in (row[1] or []) if str(item).strip()]
+    except Exception:
+        logger.warning("Could not load account-specific alert recipients; using the default.", exc_info=True)
+    return default_to.strip(), []
+
+
 def render_alert_html(body: str, *, section_titles: set[str] | None = None) -> str:
     sections = {"Info", "Source", "Usage", "Error", "Summary", "Schedule", "Details", "Publish Skip", "Publish Failure",
                 "Started", "Status", "Remaining Schedule", "Planned Schedule", "Daily Report",
@@ -90,7 +120,7 @@ def send_email_alert(
     username = secrets["alert_email_username"].strip()
     password = secrets["alert_email_password"].strip()
     from_address = (settings["alert_email_from"] or "").strip() or username
-    to_address = (settings["alert_email_to"] or "").strip()
+    to_address, cc_addresses = _configured_recipients(settings["alert_email_to"] or "")
     if not to_address:
         logger.warning("Email alert skipped because alert_email_to is not configured.")
         return False
@@ -104,13 +134,15 @@ def send_email_alert(
         platform=platform,
         include_platform=include_platform,
         include_account=include_account,
-        environment=settings["environment"],
+        environment="PROD",
     )
 
     message = EmailMessage()
     message["Subject"] = final_subject
     message["From"] = from_address
     message["To"] = to_address
+    if cc_addresses:
+        message["Cc"] = ", ".join(cc_addresses)
     message.set_content(body)
     message.add_alternative(html_body if html_body is not None else render_alert_html(body), subtype="html")
 

@@ -14,7 +14,7 @@ Airflow 2.11 is the only scheduler. DAG files are in `airflow/dags`; [deploy_dag
 | `clipper-airflow-platform-scheduler` | Plan generation and dispatch |
 | `clipper-airflow-stage` | One pipeline stage (`clipper-airflow-stage-<account>-<hash>-<stage>`, 2-hour limit) |
 | `clipper-airflow-adhoc` | Creates a manual run |
-| `clipper-airflow-platform-regenerate`, `-activate` | Move pending slots; set the start date |
+| `clipper-airflow-platform-regenerate`, `-activate` | Move pending slots; validate immediate flow activation |
 | `clipper-airflow-account-control` | Stop, start, restart |
 | `clipper-airflow-eod-report`, `-cleanup`, `-email` | Report, queue cleanup, alert email |
 | `clipper-apply-account-configs` | Account provisioning (as root) |
@@ -101,7 +101,7 @@ Checks that the Airflow services and PostgreSQL are active, the account registry
 
 Parameters: `account_config` (the `clipper.account` columns plus a `creators` list containing creator and flow columns; optional `overlay_images` maps creator ID to base64 PNG or JPEG, max 4 MiB), or `account_id` to deploy an account already in the database.
 
-The account is checked (configuration, asset files, credentials) before it becomes `active`, and scheduling starts the next local day. Store credentials first with [set_credentials.py](PIPELINE.md#platform-credentials). Overlay uploads apply only to new or failed accounts; they are installed under `clipper-editor/overlays/kick/accounts/<account>/`. To add an overlay by hand, use `airflow/upload_overlay_asset.py`.
+The account is checked (configuration, asset files, credentials) before it becomes `active`, and the next scheduler tick creates its enabled flow schedules. Store credentials first with [set_credentials.py](PIPELINE.md#platform-credentials). Overlay uploads apply only to new or failed accounts; they are installed under `clipper-editor/overlays/kick/accounts/<account>/`. To add an overlay by hand, use `airflow/upload_overlay_asset.py`.
 
 ## _clipper_create_pipeline_schedule
 
@@ -109,7 +109,7 @@ Parameters: `account_id` (or `all`), `platform`. Re-times today's **pending** sl
 
 ## _clipper_activate_platform_workflows
 
-Parameters: `account_id` (or `all`), `allow_uncertain`. Sets `platform_start_date` to tomorrow. It requires the worker pool and DAGs to be ready, and refuses unresolved publishes unless `allow_uncertain` accepts the risk of a duplicate post.
+Parameters: `account_id` (or `all`), `allow_uncertain`. Validates that the account and workflows are ready for the next scheduler tick. It refuses unresolved publishes unless `allow_uncertain` accepts the risk of a duplicate post.
 
 ## _clipper_restart_pipeline
 

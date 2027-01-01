@@ -81,6 +81,66 @@ def capture_task_failure(context: dict[str, Any]) -> None:
         logger.exception("Could not save redacted task failure details for the DAG alert.")
 
 
+def _record_error_event(
+    dag_id: str, dag_run_id: str, task_id: str, error: str, log_url: str, dag_run: Any,
+) -> None:
+    if not error:
+        return
+    category = "airflow"
+    if dag_id == "clipper_scheduler" or dag_id.startswith("clipper_prepare_youtube_"):
+        category = "schedule"
+    elif "ai" in task_id.lower():
+        category = "ai"
+    elif "source" in task_id.lower():
+        category = "search"
+    elif "publish" in task_id.lower():
+        category = "runs"
+
+    conf = getattr(dag_run, "conf", None) or {}
+    run_id = conf.get("clip_run_id")
+    account_id = None
+    creator_id = None
+    platform = None
+    if isinstance(run_id, str):
+        try:
+            from clipper_state import get_clip_run
+
+            item = get_clip_run(run_id)
+            if item:
+                account_id = item.get("account_id")
+                creator_id = item.get("creator_id")
+                platform = item.get("platform")
+        except Exception:
+            logger.exception("Could not enrich the stored Airflow error with clip state.")
+    if account_id is None and "__" in task_id:
+        parts = task_id.split("__")
+        if len(parts) >= 3:
+            account_id, platform = parts[-2:]
+    try:
+        from clipper_state import connect_state_db
+
+        connection = connect_state_db()
+        try:
+            with connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "INSERT INTO clipper.error_event "
+                        "(category, dag_id, task_id, dag_run_id, run_id, account_id, creator_id, "
+                        "platform, stage, error, log_url) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                        "ON CONFLICT (dag_id, task_id, error_date) DO UPDATE SET "
+                        "dag_run_id=EXCLUDED.dag_run_id, run_id=EXCLUDED.run_id, "
+                        "error=EXCLUDED.error, log_url=EXCLUDED.log_url, occurred_at=now()",
+                        (
+                            category, dag_id, task_id, dag_run_id, run_id, account_id, creator_id,
+                            platform, task_id, error[:8000], log_url,
+                        ),
+                    )
+        finally:
+            connection.close()
+    except Exception:
+        logger.exception("Could not store the Airflow error in clipper.error_event.")
+
+
 def send_airflow_failure_alert(context: dict[str, Any]) -> None:
     dag_run = context.get("dag_run")
     task_instance = context.get("task_instance")
@@ -119,6 +179,7 @@ def send_airflow_failure_alert(context: dict[str, Any]) -> None:
         except Exception:
             logger.exception("Could not retrieve the failed clip's stored error.")
     error_text = str(error).strip() if error is not None else ""
+    _record_error_event(dag_id, run_id, task_id, error_text, log_url, dag_run)
     if _is_throttled(dag_id) and _alerted_recently(dag_id, task_id):
         logger.warning("Suppressing a repeat alert for %s.%s.", dag_id, task_id)
         return

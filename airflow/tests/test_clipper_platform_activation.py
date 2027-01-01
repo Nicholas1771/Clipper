@@ -17,19 +17,17 @@ class PlatformActivationTests(unittest.TestCase):
     def test_existing_activation_is_returned_unchanged_on_retry(self) -> None:
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.side_effect = [(date(2026, 12, 29),), None]
+        cursor.fetchone.side_effect = [("active",), None]
         now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
 
         with patch.object(activation, "selected_accounts", return_value=["sample"]), \
-             patch.object(activation, "account_configs",
-                          return_value={"sample": MagicMock(timezone_name="UTC")}), \
              patch.object(activation, "connect_state_db", return_value=connection):
             result = activation.schedule_cutover("sample", now)
 
         self.assertEqual(
             [{
                 "account_id": "sample",
-                "start_date": "2026-12-29",
+                "start_date": "2026-12-28",
                 "unresolved_publish_outcomes": False,
             }],
             result,

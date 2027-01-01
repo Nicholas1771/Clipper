@@ -19,7 +19,7 @@ from clipdashboard import admin, auth, data
 
 logger = logging.getLogger("clipdashboard.admin")
 PORT = 8051
-MAX_BODY = 128 * 1024
+MAX_BODY = 64 * 1024 * 1024
 _queries = threading.BoundedSemaphore(3)
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
@@ -181,8 +181,12 @@ class Handler(BaseHTTPRequestHandler):
             save = {
                 "/api/admin/account": admin.save_account,
                 "/api/admin/creator": admin.save_creator,
+                "/api/admin/creators/bulk": admin.save_creators_bulk,
                 "/api/admin/flow": admin.save_flow,
                 "/api/admin/settings": admin.save_settings,
+                "/api/admin/account/delete": admin.delete_account,
+                "/api/admin/creator/delete": admin.delete_creator,
+                "/api/admin/flow/delete": admin.delete_flow,
             }.get(url.path)
             if save is None:
                 self.reply(HTTPStatus.NOT_FOUND, b'{"error":"Not found."}')

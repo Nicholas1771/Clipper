@@ -5,6 +5,7 @@ from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import unittest
 from unittest.mock import MagicMock, patch
@@ -40,6 +41,15 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(3, data.hosting_days(date(2026, 12, 30), date(2026, 12, 28), date(2026, 10, 10)))
         self.assertEqual(2, data.hosting_days(date(2026, 12, 30), date(2026, 1, 1), date(2026, 12, 29)))
+        selection = data.filters(
+            datetime(2026, 12, 31, 15, 0, tzinfo=timezone.utc),
+            "hour", flow="sample/one",
+        )
+        self.assertEqual(("sample", "one"), (selection["account"], selection["creator"]))
+        self.assertEqual(
+            datetime(2026, 12, 31, 9, 0),
+            selection["start"].replace(tzinfo=None),
+        )
 
     def test_table_view_rejects_unlisted_tables_and_columns(self):
         cursor = MagicMock()
@@ -108,24 +118,35 @@ class DashboardTests(unittest.TestCase):
     def test_admin_forms_validate_typed_account_and_creator_fields(self):
         account = admin.account_payload({
             "account_id": "sample", "instagram_account_name": "Sample",
-            "youtube_account_name": None, "status": "active",
-            "source_youtube_from_instagram_ranked": False, "instagram_user_id": "ig",
-            "instagram_caption_file": None, "instagram_cover_image": None, "caption_prefix": None,
-            "youtube_privacy_status": "public", "youtube_category_id": "24",
-            "timezone": "America/New_York", "instagram_start_hour": 10, "instagram_end_hour": 22,
-            "youtube_start_hour": 8, "youtube_end_hour": 20, "min_gap_minutes": 60,
-            "queue_dir": None, "s3_key_prefix": None, "platform_start_date": None,
+            "youtube_account_name": None, "owner_name": "Owner",
+            "instagram_user_id": "ig", "instagram_page_id": "page",
+            "instagram_access_token": None, "youtube_refresh_token": None,
+            "caption_prefix": None, "alert_email_to": "owner@example.com",
         })
-        self.assertEqual("active", account["status"])
-        with self.assertRaisesRegex(ValueError, "timezone"):
-            admin.account_payload({**account, "timezone": "Not/AZone"})
+        self.assertNotIn("status", account)
+        self.assertNotIn("timezone", account)
+        self.assertNotIn("platform_start_date", account)
         creator = {
             "creator_id": "one", "streamer_name": "One", "streamer_hashtag": "one", "source_hashtags": ["one"],
-            "keyword_filter": None, "lookback_hours": 48, "minimum_view_count": 1000,
-            "download_video_files": True, "authorized_download_profiles": ["profile"],
-            "require_source_kick_branding": True, "kick_branding_path": None,
+            "keyword_filter": None, "require_source_kick_branding": True,
+            "kick_branding_path": None, "kick_branding_upload": None,
         }
-        self.assertEqual(["profile"], admin.creator_payload(creator)["authorized_download_profiles"])
+        self.assertNotIn("download_video_files", admin.creator_payload(creator))
+        flow = admin.flow_payload({
+            "account_id": "sample", "creator_id": "one",
+            "instagram_enabled": True, "instagram_min_posts_per_day": 2,
+            "instagram_posts_per_day": 4, "instagram_start_hour": 9, "instagram_end_hour": 20,
+            "youtube_enabled": True, "youtube_min_posts_per_day": 1,
+            "youtube_posts_per_day": 2, "youtube_start_hour": 8, "youtube_end_hour": 18,
+            "min_gap_minutes": 60, "lookback_hours": 48, "minimum_view_count": 1000,
+            "youtube_source_mode": "instagram_top", "youtube_source_days": 30,
+            "youtube_category_id": "24", "instagram_caption_text": "Caption",
+            "instagram_caption_file": None, "instagram_cover_image": None,
+            "instagram_cover_upload": None, "alert_cc_emails": ["cc@example.com"],
+        })
+        self.assertEqual(30, flow["youtube_source_days"])
+        with self.assertRaisesRegex(ValueError, "minimum posts"):
+            admin.flow_payload({**flow, "instagram_min_posts_per_day": 5})
 
     def test_app_settings_are_typed_and_reject_out_of_range_values(self):
         settings = {
@@ -165,6 +186,54 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(any("UPDATE clipper.clip SET stage = 'skipped'" in statement for statement in statements))
         self.assertTrue(all("stage <> 'rejected'" not in statement or "clipper.clip" in statement
                             for statement in statements))
+
+    def test_delete_actions_explain_dependencies(self):
+        cursor = MagicMock()
+        cursor.fetchone.return_value = (2, 5)
+        with self.assertRaisesRegex(ValueError, "2 flow"):
+            admin.delete_account(cursor, "admin", {"account_id": "sample"})
+        with self.assertRaisesRegex(ValueError, "2 flow"):
+            admin.delete_creator(cursor, "admin", {"creator_id": "one"})
+
+    def test_new_account_insert_sets_pending_status(self):
+        cursor = MagicMock()
+        cursor.fetchone.return_value = None
+        admin.save_account(cursor, "admin", {
+            "account_id": "sample", "owner_name": "Owner",
+            "instagram_account_name": None, "youtube_account_name": None,
+            "instagram_user_id": None, "instagram_page_id": None,
+            "instagram_access_token": None, "youtube_refresh_token": None,
+            "caption_prefix": None, "alert_email_to": None,
+        })
+        insert = next(
+            call.args[0] for call in cursor.execute.call_args_list
+            if call.args[0].startswith("INSERT INTO clipper.account")
+        )
+        self.assertIn("status", insert)
+        self.assertIn("'pending'", insert)
+
+    def test_admin_asset_upload_uses_streamer_name(self):
+        upload = {"content": "/9j/4AAQSkZJRg=="}
+        with tempfile.TemporaryDirectory() as directory, patch.object(admin, "ASSET_ROOT", Path(directory)):
+            content, extension = admin._decode_upload(upload, "branding")
+            target = admin._write_asset(Path("creators") / ("sample-creator" + extension), content)
+            self.assertTrue(Path(target).is_file())
+            self.assertEqual(extension, Path(target).suffix)
+
+    def test_errors_are_partitioned_into_operational_views(self):
+        connection = MagicMock()
+        cursor = connection.cursor.return_value.__enter__.return_value
+        event = {
+            "category": "schedule", "time": datetime.now(timezone.utc), "error": "permission denied",
+            "account": "sample", "creator": None, "platform": "instagram", "stage": "generate",
+        }
+        with patch.object(data, "rows") as rows_mock, patch.object(data, "runs", return_value=[]):
+            rows_mock.side_effect = [ [event], [], [] ]
+            result = data.errors(
+                cursor, data.filters(datetime.now(timezone.utc), "7d", account="sample"),
+            )
+        self.assertEqual(1, result["counts"]["schedule"])
+        self.assertEqual(1, result["total"])
 
 
 if __name__ == "__main__":

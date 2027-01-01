@@ -100,7 +100,7 @@ class EmailAlertTests(unittest.TestCase):
             )
         self.assertTrue(sent)
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
-        self.assertEqual("Clipper | LOCAL | TestAccount | IG | Success - 123", message["Subject"])
+        self.assertEqual("Clipper | TestAccount | IG | Success - 123", message["Subject"])
         self.assertEqual("multipart/alternative", message.get_content_type())
         self.assertEqual("Plain text\n", message.get_body(preferencelist=("plain",)).get_content())
         self.assertEqual("<p>Readable HTML</p>\n", message.get_body(preferencelist=("html",)).get_content())
@@ -111,6 +111,15 @@ class EmailAlertTests(unittest.TestCase):
                 sent, smtp = self.send(mail_settings(**changes))
                 self.assertFalse(sent)
                 smtp.assert_not_called()
+
+    def test_account_to_and_flow_cc_override_global_recipient(self):
+        settings = mail_settings()
+        with mock.patch("common.alerts._configured_recipients",
+                        return_value=("owner@example.com", ["reviewer@example.com"])):
+            _, smtp = self.send(settings)
+        message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        self.assertEqual("owner@example.com", message["To"])
+        self.assertEqual("reviewer@example.com", message["Cc"])
 
     def test_unreadable_settings_do_not_raise(self):
         with mock.patch("common.alerts.load_settings", side_effect=RuntimeError("database down")), \

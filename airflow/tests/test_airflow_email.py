@@ -6,11 +6,12 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import airflow_alerts
 import clipper_send_email
+import clipper_state
 
 
 class AirflowEmailTests(unittest.TestCase):
@@ -59,6 +60,23 @@ class AirflowEmailTests(unittest.TestCase):
             airflow_alerts.send_airflow_failure_alert(context)
             airflow_alerts.send_airflow_failure_alert(context)
         send.assert_called_once()
+
+    def test_scheduler_failure_is_persisted_for_dashboard_errors(self):
+        connection = MagicMock()
+        cursor = connection.cursor.return_value.__enter__.return_value
+        with patch.object(clipper_state, "connect_state_db", return_value=connection):
+            airflow_alerts._record_error_event(
+                "clipper_scheduler",
+                "scheduled__123",
+                "generate_plan__sample__instagram",
+                "permission denied for table account_creator_flow",
+                "https://airflow.example/log",
+                Mock(conf={}),
+            )
+        parameters = cursor.execute.call_args.args[1]
+        self.assertEqual("schedule", parameters[0])
+        self.assertEqual("sample", parameters[5])
+        self.assertEqual("instagram", parameters[7])
 
     def test_sender_passes_payload_to_isolated_helper(self):
         with patch.object(airflow_alerts.subprocess, "run") as run:

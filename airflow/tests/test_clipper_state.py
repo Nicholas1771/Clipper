@@ -19,7 +19,17 @@ def valid_creator(**changes: Any) -> dict[str, Any]:
         "streamer_name": "Sample Creator",
         "streamer_hashtag": "sample",
         "instagram_posts_per_day": 1,
+        "instagram_min_posts_per_day": 0,
         "youtube_posts_per_day": 1,
+        "youtube_min_posts_per_day": 0,
+        "instagram_start_hour": 17,
+        "instagram_end_hour": 19,
+        "youtube_start_hour": 10,
+        "youtube_end_hour": 12,
+        "min_gap_minutes": 75,
+        "youtube_source_mode": "shared",
+        "youtube_source_days": 7,
+        "youtube_category_id": "24",
         "source_hashtags": ["sampletag"],
         "lookback_hours": 4,
         "minimum_view_count": 1000,
@@ -34,12 +44,6 @@ def valid_config() -> dict[str, Any]:
         "account_id": "sampleclips",
         "instagram_account_name": "Sample Clips",
         "youtube_account_name": "SampleTube",
-        "timezone": "America/New_York",
-        "instagram_start_hour": 17,
-        "instagram_end_hour": 19,
-        "youtube_start_hour": 10,
-        "youtube_end_hour": 12,
-        "min_gap_minutes": 75,
         "instagram_user_id": "123456789",
         "caption_prefix": "Sample",
         "creators": [valid_creator()],
@@ -69,7 +73,9 @@ class AccountConfigTests(unittest.TestCase):
             self.assertEqual(["sampleclips"], clipper_state.active_accounts())
             self.assertEqual((["active", "paused"],), cursor.execute.call_args.args[1])
             broken = list(row)
-            broken[clipper_state.ACCOUNT_COLUMNS.index("timezone")] = "Mars/Base"
+            broken_creators = [dict(item) for item in row[len(clipper_state.ACCOUNT_COLUMNS)]]
+            broken_creators[0]["creator_id"] = "bad/id"
+            broken[len(clipper_state.ACCOUNT_COLUMNS)] = broken_creators
             cursor.fetchall.return_value = [tuple(broken)]
             with self.assertRaisesRegex(RuntimeError, "sampleclips is invalid"):
                 clipper_state.active_accounts()
@@ -92,7 +98,9 @@ class AccountConfigTests(unittest.TestCase):
     def test_ranked_youtube_without_instagram_sources_like_instagram(self) -> None:
         config = valid_config()
         config["source_youtube_from_instagram_ranked"] = True
-        config["creators"] = [valid_creator(youtube_posts_per_day=0.5)]
+        config["creators"] = [valid_creator(
+            youtube_posts_per_day=0.5, youtube_source_mode="instagram_top",
+        )]
         ranked = clipper_state.validate_account_config(config)
         self.assertEqual("instagram_top", clipper_state.youtube_selection_mode(ranked))
         self.assertEqual([("samplecreator", 1, 0.5)], running_quotas(config))
@@ -117,8 +125,8 @@ class AccountConfigTests(unittest.TestCase):
         self.assertEqual("one,two", settings["SOURCE_HASHTAG"])
         self.assertEqual("1000", settings["MINIMUM_VIEW_COUNT"])
         self.assertEqual("4", settings["LOOKBACK_HOURS"])
-        self.assertEqual("true", settings["DOWNLOAD_VIDEO_FILES"])
-        self.assertEqual("a,b", settings["AUTHORIZED_DOWNLOAD_PROFILES"])
+        self.assertEqual("false", settings["DOWNLOAD_VIDEO_FILES"])
+        self.assertEqual("", settings["AUTHORIZED_DOWNLOAD_PROFILES"])
         self.assertNotIn("OVERLAY_IMAGE_PATH", settings)
 
     def test_disabled_creator_platform_flow_has_no_quota(self) -> None:
@@ -195,8 +203,10 @@ class AccountConfigTests(unittest.TestCase):
                  patch.object(clipper_state, "connect_state_db", return_value=connection):
                 clipper_state.register_new_account(valid_config())
                 self.assertEqual(statements, cursor.execute.call_count)
+                changed = valid_config()
+                changed["creators"][0]["min_gap_minutes"] = 80
                 with self.assertRaisesRegex(ValueError, "already registered"):
-                    clipper_state.register_new_account({**valid_config(), "min_gap_minutes": 80})
+                    clipper_state.register_new_account(changed)
 
 
 class ClipRunStateTests(unittest.TestCase):

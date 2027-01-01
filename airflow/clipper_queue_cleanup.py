@@ -71,14 +71,23 @@ def _check_queue(queue: Path, now: datetime) -> Path:
         raise ValueError("Retention time must have a timezone.")
     if queue.is_symlink() or not queue.is_dir():
         raise ValueError(f"Queue is not a real directory: {queue}")
-    archive = queue / "Archive"
-    if archive.is_symlink() or not archive.is_dir():
-        raise ValueError(f"Archive is not a real directory: {archive}")
-    return archive
+    archives = [queue / "Archive", *queue.glob("*/Archive")]
+    if not any(path.is_dir() and not path.is_symlink() for path in archives):
+        raise ValueError(f"Archive is not a real directory below: {queue}")
+    return queue
 
 
 def _subdirectories(folder: Path) -> list[Path]:
     return sorted(path for path in folder.iterdir() if path.is_dir() and not path.is_symlink())
+
+
+def _run_directories(queue: Path, folder_name: str) -> list[Path]:
+    directories = [queue / folder_name, *queue.glob(f"*/{folder_name}")]
+    return sorted(
+        run
+        for folder in directories if folder.is_dir() and not folder.is_symlink()
+        for run in _subdirectories(folder)
+    )
 
 
 def _published_at(account: str) -> dict[str, datetime]:
@@ -101,12 +110,12 @@ def _remove_file(path: Path) -> int:
 def remove_published_videos(
     queue: Path, account: str, tz: ZoneInfo, *, now: datetime, keep_days: int,
 ) -> tuple[int, int]:
-    archive = _check_queue(queue, now)
+    _check_queue(queue, now)
     protected, latest = _replay_boundary(account)
     cutoff = now - timedelta(days=keep_days)
     published = _published_at(account)
     files = size = 0
-    for run in _subdirectories(archive):
+    for run in _run_directories(queue, "Archive"):
         if run.name in protected:
             continue
         timestamp = published.get(run.name)
@@ -128,11 +137,11 @@ def remove_published_videos(
 
 
 def remove_frame_images(queue: Path, account: str, *, now: datetime, keep_days: int) -> tuple[int, int]:
-    archive = _check_queue(queue, now)
+    _check_queue(queue, now)
     cutoff = now - timedelta(days=keep_days)
     published = _published_at(account)
     files = size = 0
-    for run in _subdirectories(archive):
+    for run in _run_directories(queue, "Archive"):
         timestamp = published.get(run.name)
         if timestamp is None or timestamp > cutoff:
             continue
@@ -151,9 +160,10 @@ def remove_unfinished_runs(
     cutoff = now - timedelta(days=keep_days)
     unresolved = _unresolved_runs(account)
     published = {name for name, run in folder_runs(account).items() if run["stage"] == "published"}
-    candidates = _subdirectories(queue)
-    if (queue / "processing").is_dir():
-        candidates += _subdirectories(queue / "processing")
+    candidates = _subdirectories(queue) + _run_directories(queue, "processing")
+    for creator in _subdirectories(queue):
+        candidates += _subdirectories(creator)
+    candidates = list(dict.fromkeys(candidates))
     folders = size = 0
     for run in candidates:
         match = RUN_NAME.match(run.name)

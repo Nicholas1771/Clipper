@@ -62,6 +62,24 @@ class AccountProvisioningTests(unittest.TestCase):
         preflight.assert_not_called()
         self.assertEqual(self.statuses, ["deploying", "failed"])
 
+    def test_dashboard_flow_assets_are_validated_without_branding(self) -> None:
+        assets = self.repo_root / "dashboard-assets"
+        caption = assets / "caption.txt"
+        cover = assets / "cover.jpg"
+        assets.mkdir()
+        caption.write_text("Caption")
+        cover.write_bytes(b"jpeg")
+        config = valid_config()
+        config["creators"][0]["kick_branding_path"] = None
+        config["creators"][0]["instagram_caption_file"] = str(caption)
+        config["creators"][0]["instagram_cover_image"] = str(cover)
+        with patch.object(provision, "DASHBOARD_ASSET_ROOT", assets):
+            provision._verify_assets(config)
+        cover.unlink()
+        with patch.object(provision, "DASHBOARD_ASSET_ROOT", assets), \
+             self.assertRaisesRegex(RuntimeError, "instagram_cover_image"):
+            provision._verify_assets(config)
+
     def test_pending_config_query_can_be_limited_to_one_account(self) -> None:
         with patch.object(provision, "_psql_as_airflow", return_value="[]") as query:
             self.assertEqual([], provision._get_pending_configs("sampleclips"))

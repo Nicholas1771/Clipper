@@ -35,6 +35,7 @@ class AppConfig:
     s3_key_prefix: str = "processing"
     instagram_insights_api_version: str = "v24.0"
     youtube_selection_mode: str = "shared"
+    youtube_source_days: int = 7
     youtube_posts_per_day: float = 0
     youtube_start_hour: int = 10
     youtube_end_hour: int = 12
@@ -60,13 +61,18 @@ class AppConfig:
         elif resolve_media_url and not media_base_url and not (s3_bucket_name and s3_region):
             media_base_url = resolve_media_base_url(queue_dir)
 
-        def optional_file(column: str) -> Path | None:
-            raw = (account[column] or "").strip()
+        first_creator = runtime.creators[0] if runtime.creators else None
+        creator_settings = first_creator.settings if first_creator else {}
+
+        def optional_file(key: str) -> Path | None:
+            raw = str(
+                creator_settings.get(key, account.get(key.lower(), "")) or "",
+            ).strip()
             if not raw:
                 return None
             path = resolve_path(runtime.repo_root, raw)
             if not path.is_file():
-                raise ValueError(f"account.{column} must point to an existing file: {path}")
+                raise ValueError(f"{key.lower()} must point to an existing file: {path}")
             return path
 
         return cls(
@@ -84,26 +90,30 @@ class AppConfig:
             r2_key_prefix=settings["r2_key_prefix"].strip("/"),
             caption_prefix=account["caption_prefix"] or "",
             streamer_hashtag="",
-            timezone_name=account["timezone"],
+            timezone_name="America/New_York",
             youtube_client_id=settings["youtube_client_id"],
             youtube_client_secret=secrets["youtube_client_secret"],
-            youtube_privacy_status=account["youtube_privacy_status"],
-            youtube_category_id=account["youtube_category_id"],
+            youtube_privacy_status="public",
+            youtube_category_id=creator_settings.get("YOUTUBE_CATEGORY_ID", "24"),
             s3_bucket_name=s3_bucket_name,
             s3_region=s3_region,
             s3_public_base_url=settings["s3_public_base_url"].rstrip("/"),
-            s3_key_prefix=(account.get("s3_key_prefix") or settings["s3_key_prefix"]).strip("/"),
+            s3_key_prefix=(
+                creator_settings.get("S3_KEY_PREFIX") or
+                f"{runtime.account_id}/shared"
+            ).strip("/"),
             instagram_insights_api_version=settings["instagram_insights_api_version"],
             youtube_selection_mode=runtime.youtube_selection_mode,
+            youtube_source_days=int(creator_settings.get("YOUTUBE_SOURCE_DAYS", "7")),
             youtube_posts_per_day=float(runtime.youtube_posts_per_day),
-            youtube_start_hour=account["youtube_start_hour"],
-            youtube_end_hour=account["youtube_end_hour"],
+            youtube_start_hour=first_creator.youtube_start_hour if first_creator else 8,
+            youtube_end_hour=first_creator.youtube_end_hour if first_creator else 20,
             replay_profile=runtime.account_id,
             google_api_key=secrets["google_api_key"],
             gemini_model=settings["gemini_model"],
             timeout_seconds=settings["gemini_timeout_seconds"],
             prompts_dir=runtime.repo_root / "clipper-ai" / "ai-prompt",
             creators=runtime.creators,
-            instagram_caption_file=optional_file("instagram_caption_file"),
-            instagram_cover_image=optional_file("instagram_cover_image"),
+            instagram_caption_file=optional_file("INSTAGRAM_CAPTION_FILE"),
+            instagram_cover_image=optional_file("INSTAGRAM_COVER_IMAGE"),
         )

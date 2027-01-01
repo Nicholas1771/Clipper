@@ -6,7 +6,7 @@ Files in queue folders are media and pipeline artifacts (see [PIPELINE.md](PIPEL
 
 ## Access
 
-Processes connect with peer authentication as their OS user: `ubuntu` runs the workers and `airflow` the DAGs. The dashboard uses the read-only role `clipperweb`. `ubuntu` may change only an account's `status` and `platform_start_date`.
+Processes connect with peer authentication as their OS user: `ubuntu` runs the workers and `airflow` the DAGs. The dashboard uses the read-only role `clipperweb`. `ubuntu` may change an account's operational `status`.
 
 `common.db.connect()` uses database `clipper_state`, or `CLIPPER_STATE_DB` if set (tests only); the standard `PG*` variables also apply.
 
@@ -33,8 +33,9 @@ Changes apply to the next task that loads them. An existing day plan is not rebu
 
 ```sql
 UPDATE clipper.account SET youtube_account_name = NULL WHERE account_id = 'ACCOUNT_ID';
-UPDATE clipper.creator SET lookback_hours = 48, minimum_view_count = 10000
- WHERE account_id = 'ACCOUNT_ID' AND creator_id = 'CREATOR_ID';
+UPDATE clipper.account_creator_flow
+SET lookback_hours = 48, minimum_view_count = 10000
+WHERE account_id = 'ACCOUNT_ID' AND creator_id = 'CREATOR_ID';
 UPDATE clipper.app_settings SET alert_email_to = 'you@example.com';
 ```
 
@@ -56,17 +57,10 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 |---|---|---|
 | `instagram_account_name`, `youtube_account_name` | `text?` | Platform names, unique. Null: never publish there. |
 | `status` | `text` | `pending`, `deploying`, `active`, `paused` (account control), `disabled`, `failed` |
-| `source_youtube_from_instagram_ranked` | `boolean` | YouTube reposts top Instagram clips. See [ranked YouTube](PIPELINE.md#ranked-youtube-replay). |
 | `instagram_user_id` | `text?` | Required with `instagram_account_name` |
-| `instagram_caption_file`, `instagram_cover_image` | `text?` | Repository-relative files |
+| `owner_name` | `text` | Account owner, displayed in admin |
+| `alert_email_to` | `text` | Account-specific alert recipient |
 | `caption_prefix` | `text?` | Text placed before captions |
-| `youtube_privacy_status`, `youtube_category_id` | `text` | Default `public` and `24` |
-| `timezone` | `text` | IANA timezone |
-| `instagram_start_hour`, `instagram_end_hour`, `youtube_start_hour`, `youtube_end_hour` | `smallint` | Posting windows |
-| `min_gap_minutes` | `integer` | Minimum spacing between posts |
-| `queue_dir` | `text?` | Media queue; null means `data/queue/<account_id>` |
-| `s3_key_prefix` | `text?` | S3 folder; null uses `app_settings.s3_key_prefix` |
-| `platform_start_date` | `date?` | First day of scheduling; null until activated |
 | `create_datetime_utc` | `timestamp` | Registration time, UTC |
 
 **`creator`**: creator-level state shared by every account attached to that creator. Key: `creator_id`.
@@ -76,13 +70,11 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | `streamer_name`, `streamer_hashtag` | `text` | Used in captions and titles |
 | `source_hashtags` | `text[]` | TikTok hashtags searched |
 | `keyword_filter` | `text?` | Required keyword |
-| `lookback_hours`, `minimum_view_count` | `integer` | Candidate filters |
-| `download_video_files`, `authorized_download_profiles` | `boolean`, `text[]` | Download permission |
 | `require_source_kick_branding` | `boolean` | Reject clips without Kick branding |
-| `kick_branding_path` | `text?` | Overlay under `clipper-editor/overlays/kick`; null adds none |
+| `kick_branding_path` | `text?` | Uploaded overlay in the dashboard asset store or a repository overlay |
 | `create_datetime_utc` | `timestamp` | Added time, UTC |
 
-**`account_creator_flow`**: one pipeline state row per account and creator. Key: `account_id`, `creator_id`. It stores both platform quotas, `instagram_enabled` / `youtube_enabled`, their local `*_start_date`, the candidate cache, and `instagram_plan` / `youtube_plan`. The plan fields contain only the current per-creator slot slice and are overwritten when a new day's plan is built; `clip` retains history. Disabling one platform skips its future unclaimed `pending` or `queued` runs; a working run cannot be disabled.
+**`account_creator_flow`**: one pipeline state row per account and creator. Key: `account_id`, `creator_id`. It owns each platform's minimum and target quota, posting window, minimum gap, source lookback/minimum views, YouTube source mode/category, Instagram caption/cover assets, alert CC addresses, enablement, candidate cache and current plan. There are no start-date fields: the next scheduler tick uses an enabled flow automatically. Plan fields contain only the current per-creator slot slice; `clip` retains history. Queue folders are derived as `data/queue/<account>/<creator>`, and media object prefixes include both IDs. Disabling one platform skips its future unclaimed runs; a working run cannot be disabled.
 
 ## Host settings
 
@@ -90,7 +82,6 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 
 | Area | Columns |
 |---|---|
-| General | `environment` (`PROD` or `LOCAL`, shown in alert subjects) |
 | Sourcing | `source_attempts_per_slot`, `allow_download_bypass` |
 | AI | `gemini_model`, `watermark_model`, `kick_placement_model`, `context_model`, `gemini_timeout_seconds` |
 | Editing | `title_prefix`, `source_contrast`, `source_sharpness`, `watermark_top_y`, `watermark_bottom_y`, `watermark_opacity`, `watermark_size`, `watermark_font_file`, `watermark_font_name`, `kick_overlay_top_y`, `kick_overlay_bottom_y`, `trim_start_seconds`, `trim_end_seconds`, `audio_pitch_scale` |
@@ -106,6 +97,7 @@ Ordered SQL files in `airflow/sql` define the schema. **Every file runs again on
 | `clip` | `id`; one non-rejected row per `run_id` and per `(account_id, local_date, slot_key)` | Every [run](PIPELINE.md#runs) and every rejected source clip: `slot_at`, `kind`, `platform`, `stage`, `rejection_reason`, `creator_id`, `creator_name`, `queue_run_dir`, `source_clip_id`, `source_url`, `source_account_name`, `source_clip_view_count`, `source_likes`, `source_shares`, `source_comments`, `source_saves`, `source_clip_age_hours`, `viral_score`, `post_id`, `post_url`, `published_at`, `post_view_count`, `post_views_checked_at`, `error`, `execution_owner` |
 | `account_creator_flow` | `account_id`, `creator_id` | Account/creator pipeline quotas, enablement, start dates, candidate cache and current per-platform plan slices |
 | `admin_audit` | `id` | Admin-only before/after record for account, creator and flow changes |
+| `error_event` | `id` | Dashboard-visible Airflow operational failures, categorized as schedule, airflow, AI or search |
 
 Run queries use `clip WHERE stage <> 'rejected'`; there is no duplicate `run` view. A source clip is on at most one sourced run per account. Removing a creator flow removes its candidate cache, not clip history.
 
@@ -118,3 +110,5 @@ Run queries use `clip WHERE stage <> 'rejected'`; there is no duplicate `run` vi
 | `retention_policies` | Cleanup periods, see [DAGS.md](DAGS.md#clipper_cleanup) |
 
 The view `ai_costs` gives CAD cost per AI call. Times and amounts stored as `text` in the reporting tables are not PostgreSQL date or numeric types.
+
+`source_attempts_per_slot` is the number of complete sourcing cycles attempted for one scheduled slot. A cycle first considers the persistent candidate cache; if it has no eligible item, that cycle makes a fresh provider request, whose page count is determined by the provider client. It is not a fixed number of pages.

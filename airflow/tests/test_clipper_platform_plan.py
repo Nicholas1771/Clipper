@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 import random
@@ -34,8 +35,18 @@ class PlatformPlanTests(unittest.TestCase):
             min_gap_minutes=10,
             timezone_name="America/New_York",
             creators=(
-                Creator("first", 2, 1.0, {"STREAMER_NAME": "First"}),
-                Creator("second", 1, 1.0, {"STREAMER_NAME": "Second"}),
+                Creator(
+                    "first", 2, 1.0, {"STREAMER_NAME": "First"},
+                    instagram_start_hour=10, instagram_end_hour=22,
+                    youtube_start_hour=8, youtube_end_hour=10,
+                    min_gap_minutes=10,
+                ),
+                Creator(
+                    "second", 1, 1.0, {"STREAMER_NAME": "Second"},
+                    instagram_start_hour=10, instagram_end_hour=22,
+                    youtube_start_hour=8, youtube_end_hour=10,
+                    min_gap_minutes=10,
+                ),
             ),
         )
 
@@ -53,14 +64,31 @@ class PlatformPlanTests(unittest.TestCase):
         self.assertCountEqual(["first", "second"], [slot["creator_id"] for slot in yt["slots"]])
 
     def test_replay_plan_is_youtube_only_and_has_replay_kind(self):
-        from dataclasses import replace
-
-        config = replace(self.config, youtube_selection_mode="instagram_top", youtube_posts_per_day=1.5)
+        config = replace(
+            self.config, youtube_selection_mode="instagram_top", youtube_posts_per_day=1.5,
+            creators=tuple(
+                replace(creator, youtube_source_mode="instagram_top")
+                for creator in self.config.creators
+            ),
+        )
         plan = build_platform_plan("sample", "youtube", config, self.now, rng=random.Random(1))
         self.assertIn(len(plan["slots"]), (1, 2))
         self.assertTrue(all(slot["kind"] == "youtube_replay" for slot in plan["slots"]))
         self.assertTrue(all(slot["platform"] == "youtube" for slot in plan["slots"]))
         self.assertTrue(all(slot["creator_id"] in {"first", "second"} for slot in plan["slots"]))
+
+    def test_each_flow_uses_its_own_window(self):
+        config = replace(
+            self.config,
+            creators=(
+                replace(self.config.creators[0], instagram_start_hour=9, instagram_end_hour=12),
+                replace(self.config.creators[1], instagram_start_hour=14, instagram_end_hour=22),
+            ),
+        )
+        plan = build_platform_plan("sample", "instagram", config, self.now, rng=random.Random(7))
+        for slot in plan["slots"]:
+            hour = datetime.fromisoformat(slot["slot_at"]).hour
+            self.assertTrue(9 <= hour < 12 if slot["creator_id"] == "first" else 14 <= hour < 22)
 
     def test_rejects_bad_inputs(self):
         for account, platform, now in (

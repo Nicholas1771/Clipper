@@ -88,6 +88,7 @@ def make_config(queue):
     config.instagram_insights_api_version = GRAPH_API_VERSION
     config.youtube_selection_mode = "instagram_top"
     config.youtube_posts_per_day = 10
+    config.youtube_source_days = 1
     config.youtube_start_hour = 0
     config.youtube_end_hour = 24
     config.replay_profile = "test"
@@ -281,6 +282,7 @@ class PrepareTests(ReplayTestCase):
 
     def test_views_are_fetched_per_day_before_ranked_screening_and_older_day_is_fallback(self):
         earlier_post(YESTERDAY_NOON.date() - timedelta(days=2), "earlier")
+        self.replay.config.youtube_source_days = 2
         archive(self.queue, "new_top", clip_id="new-top", media_id="m-new-top")
         archive(self.queue, "new_next", clip_id="new-next", media_id="m-new-next")
         archive(self.queue, "old_top", clip_id="old-top", media_id="m-old-top", when=YESTERDAY_NOON - timedelta(days=1))
@@ -349,6 +351,14 @@ class PrepareTests(ReplayTestCase):
         self.assertTrue(self.prepare(9, 10, 11, now=NOW.astimezone(timezone.utc)))
         self.assertEqual(["utc-early", "late"], self.assigned())
         self.assertEqual({"m1", "m4"}, {call.args[0].split("/")[-2] for call in self.get.call_args_list})
+
+    def test_replay_discovers_creator_scoped_archive_folders(self):
+        creator_queue = self.queue / "creator"
+        creator_queue.mkdir()
+        archive(creator_queue, "nested", clip_id="nested", media_id="m-nested")
+        self.views = {"m-nested": 10}
+        self.assertTrue(self.prepare(9))
+        self.assertEqual(["nested"], self.assigned())
 
     def test_ranks_by_views_with_deterministic_ties_exclusions_and_cap(self):
         archive(self.queue, "r1", clip_id="low", media_id="m-low")

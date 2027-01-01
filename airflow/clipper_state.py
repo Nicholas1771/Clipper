@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import math
 import hashlib
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import subprocess
 from typing import Any
 from datetime import date, datetime, timedelta, timezone
 import uuid
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Late starts are allowed because one worker processes every account's runs in turn.
 SLOT_GRACE = timedelta(minutes=45)
@@ -16,28 +15,11 @@ SLOT_GRACE = timedelta(minutes=45)
 ACCOUNT_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
 CREATOR_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}\Z")
 ACCOUNT_NAME_PATTERN = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9 _.-]{0,79}\Z")
-SCHEDULE_KEYS = (
-    "instagram_start_hour",
-    "instagram_end_hour",
-    "youtube_start_hour",
-    "youtube_end_hour",
-    "min_gap_minutes",
-)
-OPTIONAL_TEXT_COLUMNS = (
-    "instagram_user_id",
-    "instagram_caption_file",
-    "instagram_cover_image",
-    "caption_prefix",
-    "queue_dir",
-    "s3_key_prefix",
-)
-COLUMN_DEFAULTS = {"youtube_privacy_status": "public", "youtube_category_id": "24"}
+OPTIONAL_TEXT_COLUMNS = ("instagram_user_id", "caption_prefix", "alert_email_to")
 REQUIRED_CONFIG_KEYS = (
     "account_id",
     "instagram_account_name",
     "youtube_account_name",
-    "timezone",
-    *SCHEDULE_KEYS,
     "creators",
 )
 # The configurable columns of clipper.account; status and timestamps are managed separately.
@@ -45,21 +27,14 @@ ACCOUNT_COLUMNS = (
     "account_id",
     "instagram_account_name",
     "youtube_account_name",
-    "timezone",
-    *SCHEDULE_KEYS,
-    "source_youtube_from_instagram_ranked",
     *OPTIONAL_TEXT_COLUMNS,
-    *COLUMN_DEFAULTS,
+    "owner_name",
 )
 REQUIRED_CREATOR_KEYS = (
     "creator_id",
     "streamer_name",
     "streamer_hashtag",
-    "instagram_posts_per_day",
-    "youtube_posts_per_day",
     "source_hashtags",
-    "lookback_hours",
-    "minimum_view_count",
     "require_source_kick_branding",
 )
 CREATOR_COLUMNS = (
@@ -67,25 +42,39 @@ CREATOR_COLUMNS = (
     "streamer_name",
     "streamer_hashtag",
     "source_hashtags",
-    "lookback_hours",
-    "minimum_view_count",
     "require_source_kick_branding",
     "keyword_filter",
-    "download_video_files",
-    "authorized_download_profiles",
     "kick_branding_path",
 )
-FLOW_QUOTA_COLUMNS = ("instagram_posts_per_day", "youtube_posts_per_day")
+FLOW_COLUMNS = (
+    "instagram_posts_per_day",
+    "instagram_min_posts_per_day",
+    "youtube_posts_per_day",
+    "youtube_min_posts_per_day",
+    "instagram_enabled",
+    "youtube_enabled",
+    "instagram_start_hour",
+    "instagram_end_hour",
+    "youtube_start_hour",
+    "youtube_end_hour",
+    "min_gap_minutes",
+    "lookback_hours",
+    "minimum_view_count",
+    "youtube_source_mode",
+    "youtube_source_days",
+    "youtube_category_id",
+    "instagram_caption_file",
+    "instagram_cover_image",
+    "alert_cc_emails",
+)
 ACCOUNT_SELECT = (
     f"SELECT {', '.join('a.' + column for column in ACCOUNT_COLUMNS)}, "
     "(SELECT json_agg(row_to_json(c) ORDER BY c.creator_id) FROM (SELECT "
     f"{', '.join('cr.' + column for column in CREATOR_COLUMNS)}, "
-    "f.instagram_posts_per_day, f.youtube_posts_per_day, "
+    f"{', '.join('f.' + column for column in FLOW_COLUMNS)}, "
     "json_build_object("
-    "'instagram', f.instagram_enabled AND "
-    "(f.instagram_start_date IS NULL OR f.instagram_start_date <= (now() AT TIME ZONE a.timezone)::date), "
-    "'youtube', f.youtube_enabled AND "
-    "(f.youtube_start_date IS NULL OR f.youtube_start_date <= (now() AT TIME ZONE a.timezone)::date)"
+    "'instagram', f.instagram_enabled, "
+    "'youtube', f.youtube_enabled"
     ") AS flows "
     "FROM clipper.creator cr JOIN clipper.account_creator_flow f USING (creator_id) "
     "WHERE f.account_id = a.account_id) AS c) AS creators, a.status "
@@ -206,6 +195,15 @@ def _require_int(value: Any, name: str, minimum: int, maximum: int) -> int:
     return value
 
 
+def _require_number(value: Any, name: str, minimum: float, maximum: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number from {minimum} to {maximum}.")
+    result = float(value)
+    if not math.isfinite(result) or not minimum <= result <= maximum:
+        raise ValueError(f"{name} must be a finite number from {minimum} to {maximum}.")
+    return result
+
+
 def _require_text(value: Any, name: str) -> str:
     if not isinstance(value, str) or not value.strip() or any(char in value for char in "\r\n\0"):
         raise ValueError(f"{name} must be a non-empty, single-line string.")
@@ -239,20 +237,35 @@ def _require_list(value: Any, name: str) -> list[str]:
 
 def _require_branding_asset(value: str, name: str, repo_root: Path | None, require_assets: bool) -> None:
     overlay = Path(value)
-    if (overlay.is_absolute() or ".." in overlay.parts
-            or overlay.parts[:3] != ("clipper-editor", "overlays", "kick")):
+    try:
+        dashboard_asset = overlay.is_absolute() and Path("/var/lib/clipper-dashboard/assets") in (
+            overlay.resolve().parents
+        )
+    except OSError:
+        dashboard_asset = False
+    if (not dashboard_asset and (overlay.is_absolute() or ".." in overlay.parts
+                                 or overlay.parts[:3] != ("clipper-editor", "overlays", "kick"))):
         raise ValueError(f"{name} must be a repository-relative overlay path.")
     if require_assets and repo_root is not None:
         resolved_root = repo_root.resolve()
         overlay_path = overlay_asset_path(resolved_root, overlay)
-        if resolved_root not in overlay_path.parents or not overlay_path.is_file():
-            raise ValueError(f"Overlay asset does not exist inside the repository: {overlay}.")
+        if not overlay_path.is_file() or (not dashboard_asset and resolved_root not in overlay_path.parents):
+            raise ValueError(f"Overlay asset does not exist in an allowed asset directory: {overlay}.")
 
 
 def youtube_selection_mode(config: dict[str, Any]) -> str:
     """instagram_top replays ranked Instagram clips; shared sources new ones, like Instagram."""
-    ranked = (config["source_youtube_from_instagram_ranked"]
-              and config["instagram_account_name"] and config["youtube_account_name"])
+    ranked = (
+        config["instagram_account_name"]
+        and config["youtube_account_name"]
+        and any(
+            creator.get(
+                "youtube_source_mode",
+                "instagram_top" if config.get("source_youtube_from_instagram_ranked") else "shared",
+            ) == "instagram_top"
+            for creator in config["creators"]
+        )
+    )
     return "instagram_top" if ranked else "shared"
 
 
@@ -261,6 +274,10 @@ def effective_creators(config: dict[str, Any]) -> list[dict[str, Any]]:
     mode = youtube_selection_mode(config)
     result = []
     for creator in config["creators"]:
+        source_mode = creator.get(
+            "youtube_source_mode",
+            "instagram_top" if config.get("source_youtube_from_instagram_ranked") else "shared",
+        )
         flows = creator.get("flows") or {}
         instagram = (
             creator["instagram_posts_per_day"]
@@ -270,7 +287,7 @@ def effective_creators(config: dict[str, Any]) -> list[dict[str, Any]]:
             creator["youtube_posts_per_day"]
             if config["youtube_account_name"] and flows.get("youtube", True) else 0.0
         )
-        if mode == "shared":
+        if source_mode == "shared":
             # Fractions remain only when ranked sourcing fell back because there is no Instagram account.
             youtube = float(math.ceil(youtube))
         settings = {
@@ -280,9 +297,21 @@ def effective_creators(config: dict[str, Any]) -> list[dict[str, Any]]:
             "KEYWORD_FILTER": creator["keyword_filter"] or "",
             "LOOKBACK_HOURS": str(creator["lookback_hours"]),
             "MINIMUM_VIEW_COUNT": str(creator["minimum_view_count"]),
-            "DOWNLOAD_VIDEO_FILES": "true" if creator["download_video_files"] else "false",
-            "AUTHORIZED_DOWNLOAD_PROFILES": ",".join(creator["authorized_download_profiles"]),
+            "DOWNLOAD_VIDEO_FILES": "false",
+            "AUTHORIZED_DOWNLOAD_PROFILES": "",
             "REQUIRE_SOURCE_KICK_BRANDING": "true" if creator["require_source_kick_branding"] else "false",
+            "INSTAGRAM_START_HOUR": str(creator.get("instagram_start_hour", config.get("instagram_start_hour", 10))),
+            "INSTAGRAM_END_HOUR": str(creator.get("instagram_end_hour", config.get("instagram_end_hour", 22))),
+            "YOUTUBE_START_HOUR": str(creator.get("youtube_start_hour", config.get("youtube_start_hour", 8))),
+            "YOUTUBE_END_HOUR": str(creator.get("youtube_end_hour", config.get("youtube_end_hour", 20))),
+            "MIN_GAP_MINUTES": str(creator.get("min_gap_minutes", config.get("min_gap_minutes", 60))),
+            "YOUTUBE_SOURCE_MODE": source_mode,
+            "YOUTUBE_SOURCE_DAYS": str(creator.get("youtube_source_days", 7)),
+            "YOUTUBE_CATEGORY_ID": creator.get("youtube_category_id", "24"),
+            "INSTAGRAM_CAPTION_FILE": creator.get("instagram_caption_file") or "",
+            "INSTAGRAM_COVER_IMAGE": creator.get("instagram_cover_image") or "",
+            "S3_KEY_PREFIX": f"{config['account_id']}/{creator['creator_id']}",
+            "QUEUE_DIR": f"data/queue/{config['account_id']}/{creator['creator_id']}",
         }
         if creator["kick_branding_path"]:
             settings["OVERLAY_IMAGE_PATH"] = creator["kick_branding_path"]
@@ -290,6 +319,15 @@ def effective_creators(config: dict[str, Any]) -> list[dict[str, Any]]:
             "id": creator["creator_id"],
             "instagram_posts_per_day": instagram,
             "youtube_posts_per_day": youtube,
+            "instagram_min_posts_per_day": creator.get("instagram_min_posts_per_day", 0),
+            "youtube_min_posts_per_day": creator.get("youtube_min_posts_per_day", 0),
+            "instagram_start_hour": creator.get("instagram_start_hour", config.get("instagram_start_hour", 10)),
+            "instagram_end_hour": creator.get("instagram_end_hour", config.get("instagram_end_hour", 22)),
+            "youtube_start_hour": creator.get("youtube_start_hour", config.get("youtube_start_hour", 8)),
+            "youtube_end_hour": creator.get("youtube_end_hour", config.get("youtube_end_hour", 20)),
+            "min_gap_minutes": creator.get("min_gap_minutes", config.get("min_gap_minutes", 60)),
+            "youtube_source_mode": source_mode,
+            "youtube_source_days": creator.get("youtube_source_days", 7),
             "settings": settings,
         })
     return result
@@ -300,8 +338,14 @@ def _validate_creator(
 ) -> dict[str, Any]:
     if not isinstance(item, dict):
         raise ValueError(f"{label} must be an object.")
-    unknown = set(item) - {*CREATOR_COLUMNS, *FLOW_QUOTA_COLUMNS, "flows"}
-    missing = set(REQUIRED_CREATOR_KEYS) - set(item)
+    legacy = {"download_video_files", "authorized_download_profiles"}
+    unknown = set(item) - {*CREATOR_COLUMNS, *FLOW_COLUMNS, "flows", *legacy}
+    missing = {*REQUIRED_CREATOR_KEYS, *{
+        "instagram_posts_per_day", "youtube_posts_per_day",
+        "instagram_min_posts_per_day", "youtube_min_posts_per_day",
+        "instagram_start_hour", "instagram_end_hour", "youtube_start_hour", "youtube_end_hour",
+        "min_gap_minutes", "lookback_hours", "minimum_view_count",
+    }} - set(item)
     if unknown:
         raise ValueError(f"Unsupported {label} keys: {', '.join(sorted(unknown))}.")
     if missing:
@@ -315,7 +359,10 @@ def _validate_creator(
     youtube = float(youtube)
     if not math.isfinite(youtube) or not 0 <= youtube <= 100:
         raise ValueError(f"{label}.youtube_posts_per_day must be a finite number from 0 to 100.")
-    if not fractions_allowed and not youtube.is_integer():
+    source_mode = item.get("youtube_source_mode", "instagram_top" if fractions_allowed else "shared")
+    if source_mode not in {"shared", "instagram_top"}:
+        raise ValueError(f"{label}.youtube_source_mode must be shared or instagram_top.")
+    if source_mode == "shared" and not youtube.is_integer():
         raise ValueError("Fractional YouTube quotas require source_youtube_from_instagram_ranked.")
     hashtags = _require_list(item["source_hashtags"], f"{label}.source_hashtags")
     if not hashtags:
@@ -328,14 +375,35 @@ def _validate_creator(
         raise ValueError(f"{label}.flows must contain only instagram and youtube booleans.")
     if any(not isinstance(value, bool) for value in flows.values()):
         raise ValueError(f"{label}.flows must contain only instagram and youtube booleans.")
+    instagram_target = _require_int(
+        item["instagram_posts_per_day"], f"{label}.instagram_posts_per_day", 0, 100,
+    )
+    instagram_minimum = _require_int(
+        item["instagram_min_posts_per_day"], f"{label}.instagram_min_posts_per_day", 0, 100,
+    )
+    youtube_minimum = _require_number(
+        item["youtube_min_posts_per_day"], f"{label}.youtube_min_posts_per_day", 0, 100,
+    )
+    if instagram_minimum > instagram_target:
+        raise ValueError(f"{label}.instagram_min_posts_per_day cannot exceed its target.")
+    if youtube_minimum > youtube:
+        raise ValueError(f"{label}.youtube_min_posts_per_day cannot exceed its target.")
+    instagram_start = _require_int(item["instagram_start_hour"], f"{label}.instagram_start_hour", 0, 23)
+    instagram_end = _require_int(item["instagram_end_hour"], f"{label}.instagram_end_hour", 1, 24)
+    youtube_start = _require_int(item["youtube_start_hour"], f"{label}.youtube_start_hour", 0, 23)
+    youtube_end = _require_int(item["youtube_end_hour"], f"{label}.youtube_end_hour", 1, 24)
+    if instagram_start >= instagram_end:
+        raise ValueError(f"{label}.instagram_end_hour must be later than its start.")
+    if youtube_start >= youtube_end:
+        raise ValueError(f"{label}.youtube_end_hour must be later than its start.")
     return {
         "creator_id": creator_id,
         "streamer_name": _require_text(item["streamer_name"], f"{label}.streamer_name"),
         "streamer_hashtag": _require_text(item["streamer_hashtag"], f"{label}.streamer_hashtag"),
-        "instagram_posts_per_day": _require_int(
-            item["instagram_posts_per_day"], f"{label}.instagram_posts_per_day", 0, 100,
-        ),
+        "instagram_posts_per_day": instagram_target,
+        "instagram_min_posts_per_day": instagram_minimum,
         "youtube_posts_per_day": youtube,
+        "youtube_min_posts_per_day": youtube_minimum,
         "source_hashtags": hashtags,
         "lookback_hours": _require_int(item["lookback_hours"], f"{label}.lookback_hours", 1, 24 * 365),
         "minimum_view_count": _require_int(
@@ -345,13 +413,22 @@ def _validate_creator(
             item["require_source_kick_branding"], f"{label}.require_source_kick_branding",
         ),
         "keyword_filter": _optional_text(item.get("keyword_filter"), f"{label}.keyword_filter"),
-        "download_video_files": _require_bool(
-            item.get("download_video_files", False), f"{label}.download_video_files",
-        ),
-        "authorized_download_profiles": _require_list(
-            item.get("authorized_download_profiles", []), f"{label}.authorized_download_profiles",
-        ),
         "kick_branding_path": branding,
+        "instagram_start_hour": instagram_start,
+        "instagram_end_hour": instagram_end,
+        "youtube_start_hour": youtube_start,
+        "youtube_end_hour": youtube_end,
+        "min_gap_minutes": _require_int(item["min_gap_minutes"], f"{label}.min_gap_minutes", 1, 1440),
+        "youtube_source_mode": source_mode,
+        "youtube_source_days": _require_int(item.get("youtube_source_days", 7), f"{label}.youtube_source_days", 1, 3650),
+        "youtube_category_id": _optional_text(item.get("youtube_category_id"), f"{label}.youtube_category_id") or "24",
+        "instagram_caption_file": _optional_text(
+            item.get("instagram_caption_file"), f"{label}.instagram_caption_file",
+        ),
+        "instagram_cover_image": _optional_text(
+            item.get("instagram_cover_image"), f"{label}.instagram_cover_image",
+        ),
+        "alert_cc_emails": _require_list(item.get("alert_cc_emails", []), f"{label}.alert_cc_emails"),
         "flows": {"instagram": flows.get("instagram", True), "youtube": flows.get("youtube", True)},
     }
 
@@ -364,7 +441,13 @@ def validate_account_config(
 ) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("Account configuration must be a JSON object.")
-    unknown = set(payload) - {*ACCOUNT_COLUMNS, "creators"}
+    legacy_account_keys = {
+        "timezone", "source_youtube_from_instagram_ranked", "instagram_start_hour",
+        "instagram_end_hour", "youtube_start_hour", "youtube_end_hour", "min_gap_minutes",
+        "instagram_caption_file", "instagram_cover_image", "youtube_privacy_status",
+        "youtube_category_id", "queue_dir", "s3_key_prefix", "platform_start_date",
+    }
+    unknown = set(payload) - {*ACCOUNT_COLUMNS, "creators", *legacy_account_keys}
     missing = set(REQUIRED_CONFIG_KEYS) - set(payload)
     if unknown:
         raise ValueError(f"Unsupported account configuration keys: {', '.join(sorted(unknown))}.")
@@ -382,20 +465,13 @@ def validate_account_config(
     ranked = _require_bool(
         payload.get("source_youtube_from_instagram_ranked", False), "source_youtube_from_instagram_ranked",
     )
-    timezone = _require_text(payload["timezone"], "timezone")
-    try:
-        ZoneInfo(timezone)
-    except ZoneInfoNotFoundError as error:
-        raise ValueError(f"Unknown IANA timezone: {timezone}.") from error
-
-    schedule = {
-        key: _require_int(payload[key], key, 0 if key != "min_gap_minutes" else 1, 24 if key.endswith("_hour") else 1440)
-        for key in SCHEDULE_KEYS
+    legacy_schedule = {
+        "instagram_start_hour": payload.get("instagram_start_hour", 10),
+        "instagram_end_hour": payload.get("instagram_end_hour", 22),
+        "youtube_start_hour": payload.get("youtube_start_hour", 8),
+        "youtube_end_hour": payload.get("youtube_end_hour", 20),
+        "min_gap_minutes": payload.get("min_gap_minutes", 60),
     }
-    if schedule["instagram_start_hour"] >= schedule["instagram_end_hour"]:
-        raise ValueError("Instagram schedule end hour must be later than its start hour.")
-    if schedule["youtube_start_hour"] >= schedule["youtube_end_hour"]:
-        raise ValueError("YouTube schedule end hour must be later than its start hour.")
 
     optional = {}
     for key in OPTIONAL_TEXT_COLUMNS:
@@ -405,18 +481,30 @@ def validate_account_config(
         optional[key] = _optional_text(value, key)
     if names["instagram_account_name"] and not optional["instagram_user_id"]:
         raise ValueError("instagram_user_id is required when instagram_account_name is set.")
-    queue_dir = optional["queue_dir"]
-    if queue_dir and ("\\" in queue_dir or ".." in PurePosixPath(queue_dir).parts):
-        raise ValueError("queue_dir must be a Linux-compatible path without parent traversal.")
-    defaulted = {
-        key: _require_text(str(payload.get(key) or default), key) for key, default in COLUMN_DEFAULTS.items()
-    }
-    if defaulted["youtube_privacy_status"] not in {"public", "private", "unlisted"}:
-        raise ValueError("youtube_privacy_status must be public, private, or unlisted.")
 
     creators_payload = payload["creators"]
     if not isinstance(creators_payload, list) or not creators_payload:
         raise ValueError("At least one creator must be configured.")
+    creators_with_defaults = []
+    for item in creators_payload:
+        if not isinstance(item, dict):
+            creators_with_defaults.append(item)
+            continue
+        normalized = dict(item)
+        normalized.setdefault("instagram_min_posts_per_day", 0)
+        normalized.setdefault("youtube_min_posts_per_day", 0)
+        for key, value in legacy_schedule.items():
+            normalized.setdefault(key, value)
+        normalized.setdefault(
+            "youtube_source_mode",
+            "instagram_top" if payload.get("source_youtube_from_instagram_ranked") else "shared",
+        )
+        normalized.setdefault("youtube_source_days", 7)
+        normalized.setdefault("youtube_category_id", payload.get("youtube_category_id", "24"))
+        normalized.setdefault("instagram_caption_file", payload.get("instagram_caption_file"))
+        normalized.setdefault("instagram_cover_image", payload.get("instagram_cover_image"))
+        normalized.setdefault("alert_cc_emails", [])
+        creators_with_defaults.append(normalized)
     creators = sorted(
         (
             _validate_creator(
@@ -424,21 +512,24 @@ def validate_account_config(
                 fractions_allowed=ranked or not names["youtube_account_name"],
                 repo_root=repo_root, require_assets=require_assets,
             )
-            for index, item in enumerate(creators_payload)
+            for index, item in enumerate(creators_with_defaults)
         ),
         key=lambda creator: creator["creator_id"],
     )
+    if not names["instagram_account_name"]:
+        creators = [
+            {**creator, "youtube_source_mode": "shared"}
+            for creator in creators
+        ]
     if len({creator["creator_id"] for creator in creators}) != len(creators):
         raise ValueError("Each creator_id must be unique within an account.")
 
     config = {
         "account_id": account_id,
         **names,
-        "source_youtube_from_instagram_ranked": ranked,
-        "timezone": timezone,
-        **schedule,
+        "owner_name": _optional_text(payload.get("owner_name"), "owner_name") or account_id,
+        "timezone": "America/New_York",
         **optional,
-        **defaulted,
         "creators": creators,
     }
     running = effective_creators(config)
@@ -453,7 +544,12 @@ def validate_account_config(
     )
     if not (configured_instagram or configured_youtube):
         raise ValueError("An account needs a positive quota on a platform that has an account name.")
-    if youtube_selection_mode(config) == "instagram_top" and youtube_quota and not configured_instagram:
+    if any(
+        creator["youtube_source_mode"] == "instagram_top"
+        and creator["youtube_posts_per_day"]
+        and not configured_instagram
+        for creator in creators
+    ):
         raise ValueError("Ranked YouTube sourcing requires a positive Instagram quota.")
     return config
 
@@ -498,8 +594,8 @@ def platform_workflows_active(account_id: str, local_date: date) -> bool:
             if cursor.fetchone()[0] is None:
                 raise RuntimeError("PostgreSQL account schema is missing; apply the current Airflow migrations.")
             cursor.execute(
-                "SELECT platform_start_date <= %s FROM clipper.account WHERE account_id = %s",
-                (local_date, account_id),
+                "SELECT status = 'active' FROM clipper.account WHERE account_id = %s",
+                (account_id,),
             )
             row = cursor.fetchone()
             return bool(row and row[0])
@@ -702,6 +798,7 @@ def update_clip_run(
 def _account_config(row: Any) -> dict[str, Any]:
     config = dict(zip((*ACCOUNT_COLUMNS, "creators"), row))
     config["creators"] = config["creators"] or []
+    config["timezone"] = "America/New_York"
     return config
 
 
@@ -747,12 +844,16 @@ def register_new_account(config: dict[str, Any]) -> None:
                         )
                     cursor.execute(
                         "INSERT INTO clipper.account_creator_flow "
-                        "(account_id, creator_id, instagram_posts_per_day, youtube_posts_per_day, "
-                        "instagram_enabled, youtube_enabled) VALUES (%s, %s, %s, %s, %s, %s)",
+                        f"(account_id, creator_id, {', '.join(FLOW_COLUMNS)}) "
+                        f"VALUES (%s, %s, {', '.join(['%s'] * len(FLOW_COLUMNS))})",
                         (
                             account_id, creator["creator_id"],
-                            creator["instagram_posts_per_day"], creator["youtube_posts_per_day"],
-                            creator["flows"]["instagram"], creator["flows"]["youtube"],
+                            *(
+                                creator["flows"][column.removesuffix("_enabled")]
+                                if column in {"instagram_enabled", "youtube_enabled"}
+                                else creator[column]
+                                for column in FLOW_COLUMNS
+                            ),
                         ),
                     )
     finally:

@@ -34,7 +34,7 @@ nav a.active, nav a:hover { color: var(--text); background: var(--panel); }
 main { padding: 24px; max-width: 1400px; margin: 0 auto; }
 h2 { font-size: 15px; margin: 28px 0 10px; }
 main > h2:first-child { margin-top: 0; }
-button, select, input {
+button, select, input, textarea {
   font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
   border-radius: 8px; padding: 6px 12px;
 }
@@ -74,6 +74,9 @@ td.long { max-width: 380px; overflow: hidden; text-overflow: ellipsis; cursor: p
 .muted { color: var(--muted); }
 .empty { padding: 28px; text-align: center; color: var(--muted); }
 .state { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 20px; }
+.state-mobile-picker { margin-bottom: 10px; }
+.state-mobile-picker label, .edit-picker label { color: var(--muted); display: flex; gap: 8px; align-items: center; }
+.state-mobile-picker select, .edit-picker select { min-width: min(320px, 100%); }
 .side { display: flex; flex-direction: column; gap: 2px; }
 .side button { text-align: left; background: transparent; border: 0; display: flex; justify-content: space-between; gap: 8px; color: var(--muted); }
 .side button.active { background: var(--panel); color: var(--text); }
@@ -85,7 +88,32 @@ td.long { max-width: 380px; overflow: hidden; text-overflow: ellipsis; cursor: p
 .login form, .editor { display: grid; grid-template-columns: repeat(2, minmax(180px, 1fr)); gap: 10px 14px; }
 .login form label, .editor label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); font-size: 12px; }
 .login form input, .editor input, .editor select { width: 100%; }
-.editor { padding: 14px; }
+.editor { display: block; padding: 14px; }
+.form-group {
+  min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(180px, 1fr));
+  gap: 12px 14px; margin: 0 0 14px; padding: 18px 12px 12px;
+  border: 1px solid var(--line); border-radius: 10px;
+}
+.form-group legend { padding: 0 8px; font-weight: 650; color: var(--text); }
+.form-group label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.form-group .check-label { flex-direction: row; align-items: center; flex-wrap: wrap; }
+.form-group .check-label input { width: auto; }
+.form-group small { color: var(--muted); line-height: 1.35; font-weight: 400; }
+.form-group.disabled-group { opacity: .45; background: #11151b; }
+.form-group.disabled-group legend { color: var(--muted); }
+.required { color: var(--bad); }
+.wide, .sync-option { grid-column: 1 / -1; }
+.sync-option { display: flex !important; align-items: center; flex-direction: row !important; padding: 10px 12px; }
+.sync-option input { width: auto !important; margin-right: 8px; }
+.editor-section { min-width: 0; }
+.editor-section h2 { margin-top: 18px; }
+.form-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+.danger { color: var(--bad); border-color: #6b3030; }
+.tabs, .section-head, .edit-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.edit-picker { margin: 18px 0; justify-content: flex-start; }
+.stack { margin-top: 20px; }
+.bulk-creator { padding-bottom: 10px; }
+.bulk-creator > input, .bulk-creator > p, .bulk-creator > button { margin: 0 14px 10px; }
 details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 6px; }
 summary { cursor: pointer; padding: 10px 14px; color: var(--text); font-weight: 600; }
 .error { min-height: 21px; color: var(--bad); grid-column: 1 / -1; }
@@ -100,4 +128,18 @@ pre { margin: 0; padding: 16px; overflow: auto; max-height: 70vh; white-space: p
   header { padding: 10px 14px; }
   .grid, .state { grid-template-columns: minmax(0, 1fr); }
   .side { flex-direction: row; flex-wrap: wrap; }
+  .form-group, .login form { grid-template-columns: minmax(0, 1fr); }
+  .admin-head { flex-direction: column; }
+  .admin-head > button { align-self: stretch; }
+  .cards { grid-template-columns: minmax(0, 1fr); }
+  .filters > * { max-width: 100%; min-width: 0; flex: 1 1 140px; }
+  .edit-picker label, .state-mobile-picker label { align-items: stretch; flex-direction: column; }
+  .edit-picker select, .state-mobile-picker select { width: 100%; }
+  .table-wrap { max-width: calc(100vw - 28px); }
+}
+@media (max-width: 520px) {
+  header { align-items: stretch; }
+  .meta { width: 100%; margin-left: 0; justify-content: space-between; }
+  nav { width: 100%; overflow-x: auto; flex-wrap: nowrap; }
+  nav a, .admin-menu summary { white-space: nowrap; }
 }

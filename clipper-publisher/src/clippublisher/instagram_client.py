@@ -50,9 +50,9 @@ def build_caption(config: AppConfig, item: QueueItem) -> str:
     if config.instagram_caption_file is not None:
         caption = config.instagram_caption_file.read_text(encoding="utf-8")
         if not caption.strip():
-            raise ValueError("account.instagram_caption_file must not be empty.")
+            raise ValueError("flow.instagram_caption_file must not be empty.")
         if len(caption) > 2200:
-            raise ValueError("account.instagram_caption_file exceeds Instagram's 2200-character limit.")
+            raise ValueError("flow.instagram_caption_file exceeds Instagram's 2200-character limit.")
         return caption
     preferred = (item.description or item.caption).strip()
     caption = preferred.replace("\r\n", "\n").replace("\r", "\n")
@@ -92,11 +92,11 @@ def build_public_cover_url(config: AppConfig, item: QueueItem) -> str:
     from PIL import Image
 
     if config.instagram_cover_image is None:
-        raise ValueError("account.instagram_cover_image is required to build a reel cover.")
+        raise ValueError("flow.instagram_cover_image is required to build a reel cover.")
     cover = item.run_dir / "publisher" / "instagram_cover.jpg"
     with Image.open(config.instagram_cover_image) as image:
         if image.format != "JPEG":
-            raise ValueError("account.instagram_cover_image must be a JPEG image.")
+            raise ValueError("flow.instagram_cover_image must be a JPEG image.")
         image.verify()
     if config.instagram_cover_image.stat().st_size > 8 * 1024 * 1024:
         raise ValueError("Instagram reel cover exceeds the 8 MB limit.")

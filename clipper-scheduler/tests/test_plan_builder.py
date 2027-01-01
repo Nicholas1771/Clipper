@@ -38,6 +38,18 @@ class PlanBuilderTests(unittest.TestCase):
         self.assertTrue(all(plan.platforms_for(index) for index in range(len(plan.slots))))
         self.assertGreaterEqual((plan.slots[1] - plan.slots[0]).total_seconds(), 3600)
 
+    def test_minimum_quota_is_preserved_inside_the_remaining_window(self):
+        creator = replace(
+            self.config.creators[0],
+            instagram_posts_per_day=6,
+            instagram_min_posts_per_day=3,
+        )
+        config = replace(self.config, creators=(creator,), instagram_posts_per_day=6)
+        plan = ClipSchedulerRunner(config, rng=random.Random(4)).build_day_plan(
+            datetime(2026, 12, 28, 14, 0, tzinfo=ZoneInfo("UTC")),
+        )
+        self.assertGreaterEqual(len(plan.slots), 3)
+
     def test_replay_slots_use_the_youtube_window(self):
         config = replace(
             self.config,

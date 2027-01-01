@@ -30,7 +30,7 @@ def _source_clip(run: dict, runtime: Runtime) -> Path | None:
     queue_dir = runtime.queue_dir
     run_dir_raw = run.get("queue_run_dir")
     run_dir = Path(run_dir_raw).resolve() if run_dir_raw else None
-    if run_dir is not None and run_dir.parent != queue_dir.resolve():
+    if run_dir is not None and queue_dir.resolve() not in run_dir.parents:
         raise RuntimeError("Stored queue run directory is outside this account's queue.")
 
     if run_dir is None:
@@ -47,7 +47,7 @@ def _source_clip(run: dict, runtime: Runtime) -> Path | None:
             return None
         # The manifest is saved as <queue item>/source/<name>.json.
         run_dir = outcome.result.manifest_path.parent.parent.resolve()
-        if run_dir.parent != queue_dir.resolve():
+        if queue_dir.resolve() not in run_dir.parents:
             raise RuntimeError("Sourcer produced a run directory outside its configured queue.")
     update_clip_run(run_id, stage="ai", queue_run_dir=str(run_dir))
     return run_dir
@@ -111,8 +111,11 @@ def _publish_clip(run: dict, runtime: Runtime, run_dir: Path, owner: str) -> Non
 def _run_youtube_replay(run: dict, runtime: Runtime) -> None:
     from clippublisher.config import AppConfig
     from clippublisher.youtube_replay import YouTubeReplay
+    from common.creators import config_for_run
 
     config = AppConfig.from_runtime(runtime, resolve_media_url=False)
+    if run.get("queue_run_dir") and getattr(config, "creators", None):
+        config = config_for_run(config, Path(run["queue_run_dir"]))
     local_now = datetime.now(ZoneInfo(config.timezone_name))
     replay = YouTubeReplay(config)
     if not run["source_clip_id"] or not run["queue_run_dir"]:

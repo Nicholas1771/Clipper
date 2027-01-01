@@ -56,7 +56,12 @@ class ClipSchedulerRunner:
             sum(max(self._creator_quotas(creator)) for creator in self.config.creators)
             if self.config.creators else max(self._platform_quotas().values())
         )
-        return max(0, round(posts_per_day * max(0.0, min(1.0, remaining_fraction))))
+        scaled = round(posts_per_day * max(0.0, min(1.0, remaining_fraction)))
+        minimum = sum(
+            max(creator.instagram_min_posts_per_day, creator.youtube_min_posts_per_day)
+            for creator in self.config.creators
+        )
+        return max(0, max(scaled, minimum) if remaining_fraction > 0 else 0)
 
     def _creator_quotas(self, creator: Creator) -> tuple[int, float]:
         if self.config.youtube_selection_mode == "instagram_top":
@@ -182,7 +187,8 @@ class ClipSchedulerRunner:
         remainder = quota - target_count
         if remainder and self._rng.random() < remainder:
             target_count += 1
-        return target_count
+        minimum = sum(creator.youtube_min_posts_per_day for creator in self.config.creators)
+        return max(target_count, math.ceil(minimum))
 
     def _prepare_youtube_selection(self, now: datetime, config: Any) -> bool:
         publisher_root = Path(__file__).resolve().parents[3] / "clipper-publisher"

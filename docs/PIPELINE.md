@@ -45,7 +45,7 @@ Sourcing sets `source_clip_id` with the clip's stats (`source_account_name`, `so
 
 ## Run folder
 
-Media lives in the account's queue: `account.queue_dir`, or `data/queue/<account_id>`. Each run folder is named `YYYYMMDD_HHMMSS_<author>_<clip_id>`.
+Media lives in an automatically derived flow queue: `data/queue/<account>/<creator>`. Each run folder is named `YYYYMMDD_HHMMSS_<author>_<clip_id>`.
 
 ```text
 <queue>/
@@ -66,11 +66,11 @@ A folder is matched to its run by name, so archiving it does not break the link.
 
 Each creator flow stores its current slice of the account's Instagram and YouTube plans in `account_creator_flow.instagram_plan` / `youtube_plan`. The first scheduler tick of the day builds them, and a new day's plan overwrites the old slice. Every slot still becomes a `clip` row, which is the history; there is no separate plan table. Use the regeneration DAG to move today's pending slots.
 
-- The posting window is `instagram_start_hour`–`instagram_end_hour` or `youtube_start_hour`–`youtube_end_hour`, in `account.timezone`.
-- The number of slots is the sum of the creators' posts per day. A plan built mid-day is scaled to the part of the window left.
+- The timezone is always `America/New_York`. Each flow owns its Instagram and YouTube posting windows.
+- The target count is the flow's `*_posts_per_day`. A plan built mid-day is scaled to the part of the window left, but never below `*_min_posts_per_day` while it is inside that window.
 - Slots are spread randomly but evenly over the window, at least `min_gap_minutes` apart (never less than 60 seconds). A full day that cannot fit raises an error.
 - Creators are assigned to slots randomly, in proportion to their quotas.
-- A creator has a single `account_creator_flow` pipeline row. Each platform has its own quota, enabled flag, and optional local start date; disabled platforms do not receive new work.
+- A creator has a single `account_creator_flow` pipeline row per account. Each platform has target/minimum quotas and an enabled flag. The next scheduler tick automatically starts newly enabled flows; disabled platforms do not receive work.
 - A platform with no account name gets no slots.
 
 ### Dispatch
@@ -182,7 +182,7 @@ The publisher takes the run's folder while the run is at `publisher` and its vid
 2. Exchange the refresh token for an access token.
 3. Resumable upload with up to 5 attempts.
 
-The title is the AI YouTube description (or the first paragraph of the caption) plus the streamer and other hashtags, within 100 characters. The API description is empty. Privacy and category come from `youtube_privacy_status` and `youtube_category_id`.
+The title is the AI YouTube description (or the first paragraph of the caption) plus the streamer and other hashtags, within 100 characters. The API description is empty. Privacy is always public; category comes from the flow's `youtube_category_id`.
 
 ### Uncertain publishes
 
@@ -197,10 +197,10 @@ Use `--outcome not_published` if it did not post. Then start the account again w
 
 ## Ranked YouTube (replay)
 
-With `source_youtube_from_instagram_ranked` and both account names, YouTube reposts the best Instagram clips instead of sourcing new ones. Without an Instagram name, YouTube sources like Instagram and fractional quotas round up.
+With a flow's `youtube_source_mode = instagram_top` and both account names, YouTube reposts the best Instagram clips instead of sourcing new ones. Without an Instagram name, that flow falls back to normal sourcing and fractional quotas round up.
 
 - **Slots:** `floor(youtube_posts_per_day)`, plus one with probability equal to the fraction.
-- **Window:** published Instagram runs with a folder in `Archive/` or `processing/`, from the last successful replay date through yesterday (yesterday only if there is none). Clips already used on YouTube are excluded.
+- **Window:** published Instagram runs from the flow's configured `youtube_source_days`, ending yesterday. Clips already used on YouTube are excluded.
 - **Ranking:** Instagram Insights views (`instagram_insights_api_version`, v23.0 or newer), highest first; ties by publish time, clip ID and media ID.
 - **Creators:** each gets up to `ceil(youtube_posts_per_day)` clips. The chosen clips are shuffled into slots.
 - **Screening:** a clip that fails the policy screen is replaced by the next ranked one, both when ranking and just before upload.
@@ -223,7 +223,7 @@ Paste one line of JSON at the hidden prompt: Instagram needs `access_token`, You
 | Stage | Account and creator columns | `app_settings` | SSM |
 |---|---|---|---|
 | Scheduling | hours, `min_gap_minutes`, `timezone`, posts per day | — | — |
-| Sourcing | `source_hashtags`, `keyword_filter`, `lookback_hours`, `minimum_view_count`, download columns, `require_source_kick_branding` | `source_attempts_per_slot`, `allow_download_bypass` | `litescrape-api-key` |
+| Sourcing | creator `source_hashtags`, `keyword_filter`, `require_source_kick_branding`; flow `lookback_hours`, `minimum_view_count` | `source_attempts_per_slot`, `allow_download_bypass` | `litescrape-api-key` |
 | AI | `streamer_name`, `streamer_hashtag` | `gemini_model`, `watermark_model`, `kick_placement_model`, `context_model`, `gemini_timeout_seconds` | `google-api-key` |
 | Editing | account names, `kick_branding_path` | `title_prefix`, `source_*`, `watermark_*`, `kick_overlay_*`, `trim_*`, `audio_pitch_scale` | — |
-| Publishing | `instagram_user_id`, captions, cover, privacy, category, `s3_key_prefix` | `ready_stability_seconds`, `facebook_app_id`, `youtube_client_id`, `media_base_url`, `r2_*`, `s3_*` | `facebook-app-secret`, `youtube-client-secret`, `google-api-key`, `r2-*` |
+| Publishing | account `instagram_user_id`; flow captions, cover, category, and automatic account/creator object prefix | `ready_stability_seconds`, `facebook_app_id`, `youtube_client_id`, `media_base_url`, `r2_*`, `s3_*` | `facebook-app-secret`, `youtube-client-secret`, `google-api-key`, `r2-*` |

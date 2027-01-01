@@ -45,7 +45,7 @@ class Runtime:
 
     @property
     def queue_dir(self) -> Path:
-        return resolve_path(self.repo_root, self.account["queue_dir"] or f"data/queue/{self.account_id}")
+        return self.repo_root / "data" / "queue" / self.account_id
 
     @property
     def instagram_posts_per_day(self) -> int:
