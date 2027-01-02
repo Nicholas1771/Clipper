@@ -53,17 +53,15 @@ async function loadAdminSession() {
 const money = (value) => value > 0 && value < 0.01 ? "<$0.01" : "$" + Number(value || 0).toFixed(2);
 const integer = (value) => Number(value || 0).toLocaleString();
 const percent = (value) => value == null ? "—" : Number(value).toFixed(1) + "%";
-const pad = (value, length = 2) => String(value).padStart(length, "0");
 const when = (value) => {
   if (!value) return "";
   const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+    timeZone: TZ, year: "numeric", month: "short", day: "2-digit",
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   }).formatToParts(new Date(value));
   const get = (name) => parts.find((part) => part.type === name)?.value || "";
-  return get("year") + get("month") + get("day") + " "
-    + get("hour") + get("minute") + get("second") + "."
-    + pad(new Date(value).getUTCMilliseconds(), 3);
+  return get("month") + " " + get("day") + ", " + get("year") + " "
+    + get("hour") + ":" + get("minute") + ":" + get("second");
 };
 const badge = (value) => el("span", { class: "badge " + value }, String(value || "").replaceAll("_", " "));
 const sum = (list, pick) => list.reduce((total, item) => total + (Number(pick(item)) || 0), 0);
