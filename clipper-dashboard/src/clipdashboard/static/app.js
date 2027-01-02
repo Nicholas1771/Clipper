@@ -185,7 +185,7 @@ function analyticsFilters(name, options, extra = []) {
       }, label))),
       el("div", { class: "timeframe-mobile" },
         select("Timeframe", current.period, RANGES, update("period")))),
-    el("div", { class: "filter-group stats-group" }, el("strong", {}, "Stats"),
+    el("div", { class: "filter-group stats-group" }, el("strong", {}, "Filters"),
       select("Account", current.account, [["", "All Accounts"],
         ...accounts.map((item) => [item.account, item.account])], update("account")),
       select("Creator", current.creator, [["", "All Creators"],
@@ -216,12 +216,8 @@ function chart(rows, series, format, title = "Trend") {
     });
     return bar;
   });
-  const scale = [max, Math.round(max / 2), 0];
   return el("div", { class: "chart-shell" }, el("h3", {}, title),
-    el("div", { class: "chart-y" }, scale.map((value) => el("span", {}, format(value)))),
-    el("div", { class: "chart-y-title" }, format === money ? "CAD" : "Count"),
     el("div", { class: "chart" }, bars),
-    el("div", { class: "chart-x-label" }, label(rows[0] || {}) + " → " + label(rows.at(-1) || {})),
     el("div", { class: "legend" }, series.map(([, label, colour]) =>
       el("span", {}, el("i", { class: colour }), label))));
 }
@@ -231,6 +227,7 @@ async function overview() {
   const summary = info.summary;
   return [
     el("h2", {}, "Overview"), analyticsFilters("overview", info.filters),
+    el("h2", {}, "Stats"),
     el("div", { class: "cards" },
       card("Scheduled Posts", integer(summary.scheduled), "Posts planned or completed in this range"),
       card("Successful Posts", integer(summary.successful), "Published"),
@@ -243,13 +240,13 @@ async function overview() {
     el("div", { class: "grid" },
       chart(info.graphs.posts, [
         ["scheduled", "Scheduled", "c3"], ["successful", "Successful", "c2"], ["missed", "Missed", "c-bad"],
-      ], integer, "Posts · " + info.graphs.resolution + " resolution"),
+      ], integer, "Posts"),
       chart(info.graphs.requests, [
         ["source_success", "Successful", "c1"], ["source_failed", "Failed", "c-bad"],
-      ], integer, "Source Requests · " + info.graphs.resolution + " resolution"),
+      ], integer, "Source Requests"),
       chart(info.graphs.requests, [
         ["ai_success", "Successful", "c2"], ["ai_failed", "Failed", "c-warn"],
-      ], integer, "AI Requests · " + info.graphs.resolution + " resolution")),
+      ], integer, "AI Requests")),
     el("div", { class: "grid" },
       el("div", {}, el("h2", {}, "Upcoming Runs"), grid("overview-upcoming", [
         ["time", "Time", { render: when }], ["account", "Account"], ["creator", "Creator"],
