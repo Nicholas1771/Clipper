@@ -516,14 +516,7 @@ def overview_graph(cursor: Any, now: datetime, selection: dict[str, Any]) -> dic
 
 
 def bucket_label(value: datetime, resolution: str, values: dict[str, int]) -> dict[str, Any]:
-    if resolution == "minute":
-        label = value.strftime("%Y%m%d %H%M")
-    elif resolution == "hour":
-        label = value.strftime("%Y%m%d %H")
-    elif resolution == "month":
-        label = value.strftime("%Y-%m")
-    else:
-        label = value.strftime("%Y%m%d")
+    label = value.astimezone(TZ).strftime("%b %d, %Y %H:%M:%S")
     return {"bucket": value.isoformat(), "label": label, **values}
 
 

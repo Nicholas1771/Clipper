@@ -258,6 +258,7 @@ class DashboardTests(unittest.TestCase):
             graph = data.overview_graph(cursor, datetime.now(timezone.utc), selection)
         self.assertEqual("minute", graph["resolution"])
         self.assertGreaterEqual(len(graph["posts"]), 60)
+        self.assertRegex(graph["posts"][0]["label"], r"^[A-Z][a-z]{2} \d{2}, \d{4} \d{2}:\d{2}:\d{2}$")
 
     def test_named_flow_filter_reaches_runs_and_clips_queries(self):
         cursor = MagicMock()
