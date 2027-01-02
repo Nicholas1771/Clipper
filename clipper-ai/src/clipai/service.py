@@ -91,9 +91,11 @@ class ClipAIService:
             return []
         runs = run_store.folder_runs()
         items: list[Path] = []
-        for child in sorted(self.config.queue_dir.iterdir(), key=lambda path: (path.stat().st_mtime, path.name), reverse=True):
-            if not child.is_dir() or child.name in {"processing", "Archive", "Test", "source"}:
-                continue
+        candidates = (
+            path for path in self.config.queue_dir.rglob("*")
+            if path.is_dir() and path.name in runs
+        )
+        for child in sorted(candidates, key=lambda path: (path.stat().st_mtime, path.name), reverse=True):
             if runs.get(child.name, {}).get("stage") != "ai":
                 continue
             if self._manifest_path(child) is None:

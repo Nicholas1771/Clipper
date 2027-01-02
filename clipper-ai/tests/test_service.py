@@ -36,7 +36,7 @@ class ClipAITests(PostgresStateTests):
     def test_ready_items_follow_the_run_stage(self) -> None:
         with TemporaryDirectory() as temp_dir:
             queue_dir = Path(temp_dir)
-            run_dir = queue_dir / "target"
+            run_dir = queue_dir / "flow-name" / "target"
             source_dir = run_dir / "source"
             source_dir.mkdir(parents=True)
             (source_dir / "manifest.json").write_text("{}", encoding="utf-8")

@@ -58,6 +58,22 @@ class SingleAttemptTests(unittest.TestCase):
             self.started.assert_not_called()
             self.assertEqual("publisher", RUNS[run.name]["stage"])
 
+    def test_nested_flow_run_is_discovered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            queue = Path(tmp) / "Queue"
+            run = make_item(queue / "flow-name", "0001_nested")
+            config = mock.MagicMock(spec=AppConfig)
+            config.queue_dir = queue
+            config.timezone_name = "UTC"
+            config.ready_stability_seconds = 0
+            config.media_base_url = ""
+            config.s3_bucket_name = ""
+            config.s3_region = ""
+            runner = runner_module.QueuePublisherRunner(config)
+            with mock.patch.object(runner, "_shared_slot_platforms", return_value=["instagram"]):
+                with self.assertRaisesRegex(ValueError, "public media URL or remote media storage"):
+                    self.process(runner, run_dir=run)
+
     def test_publish_started_callback_runs_before_external_publish(self):
         with tempfile.TemporaryDirectory() as tmp:
             queue = Path(tmp) / "Queue"

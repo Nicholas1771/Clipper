@@ -97,6 +97,18 @@ class ClipEditorRenderTests(PostgresStateTests):
             with patch.object(service, "_ready_items", return_value=[]):
                 self.assertTrue(service.process_once(run_dir=run))
 
+    def test_ready_items_find_nested_flow_runs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            run = Path(tmp) / "flow-name" / "target"
+            (run / "ai").mkdir(parents=True)
+            (run / "ai" / "analysis.json").write_text("{}", encoding="utf-8")
+            (run / "ai" / "summary.txt").write_text("Summary", encoding="utf-8")
+            (run / "source.mp4").write_bytes(b"x")
+            service = self.make_service(queue_dir=Path(tmp))
+            self.runs["target"] = {"stage": "editor"}
+            with patch.object(service, "_source_video_path", return_value=run / "source.mp4"):
+                self.assertEqual([run], service._ready_items())
+
     def test_process_records_actual_original_or_region_manual_branding(self) -> None:
         for original, branded, overlay_y, method, mode in [
             (True, True, None, None, "Original"),

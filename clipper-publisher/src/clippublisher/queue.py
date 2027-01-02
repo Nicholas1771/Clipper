@@ -86,12 +86,11 @@ def discover_queue_items(config: AppConfig) -> list[QueueItem]:
 
     runs = run_store.folder_runs()
     items: list[QueueItem] = []
-    for child in sorted(config.queue_dir.iterdir(), key=lambda path: (path.stat().st_mtime, path.name), reverse=True):
-        if not child.is_dir():
-            continue
-        if child.name in {"processing", "Archive", "Test", "source"}:
-            continue
-
+    candidates = (
+        path for path in config.queue_dir.rglob("*")
+        if path.is_dir() and path.name in runs
+    )
+    for child in sorted(candidates, key=lambda path: (path.stat().st_mtime, path.name), reverse=True):
         if runs.get(child.name, {}).get("stage") != "publisher" or not (child / "editor").exists():
             continue
 
